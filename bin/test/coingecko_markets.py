@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Muestra los tokens de Uniswap con mayor capitalización y volumen de 24 h."""
+"""Imprime los símbolos globales filtrados por capitalización y volumen de 24 h."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import os
 import sys
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
@@ -22,9 +22,9 @@ API_KEY_HEADERS = {
     "demo": "x-cg-demo-api-key",
     "pro": "x-cg-pro-api-key",
 }
-POOLS_PER_PAGE = 20
-MAX_POOL_PAGES = 10
-COIN_IDS_PER_REQUEST = 250
+BINANCE_USDM_EXCHANGE_INFO = "https://fapi.binance.com/fapi/v1/exchangeInfo"
+STABLECOIN_CATEGORY = "stablecoins"
+COINS_PER_PAGE = 250
 
 
 def load_dotenv() -> None:
@@ -88,173 +88,120 @@ def request_json(
     return data
 
 
-def get_uniswap_dexes(
-    network: str,
-    plan: str,
-    api_key: str | None,
-) -> list[str]:
-    """Encuentra IDs de Uniswap (V2/V3/V4, etc.) en una red GeckoTerminal."""
-    dex_ids: list[str] = []
-    response = request_json(
-        f"/onchain/networks/{quote(network, safe='')}/dexes",
-        {},
-        plan,
-        api_key,
+def get_binance_usdm_base_assets() -> set[str]:
+    """Obtiene los activos base de contratos USDⓈ-M actualmente negociables."""
+    request = Request(
+        BINANCE_USDM_EXCHANGE_INFO,
+        headers={"User-Agent": "coingecko-market-rankings/1.0"},
     )
-    if not isinstance(response, dict) or not isinstance(response.get("data"), list):
+    try:
+        with urlopen(request, timeout=20) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except HTTPError as error:
         raise RuntimeError(
-            f"Respuesta inesperada al listar DEXs de {network}: {response}"
-        )
+            f"Binance respondió HTTP {error.code} al consultar Futures USDⓈ-M."
+        ) from error
+    except (TimeoutError, URLError, OSError) as error:
+        raise RuntimeError(
+            f"No se pudo conectar con Binance Futures USDⓈ-M: {error}"
+        ) from error
+    except json.JSONDecodeError as error:
+        raise RuntimeError(
+            "Binance devolvió una respuesta JSON inválida para Futures USDⓈ-M."
+        ) from error
 
-    for dex in response["data"]:
-        if not isinstance(dex, dict):
+    if not isinstance(data, dict) or not isinstance(data.get("symbols"), list):
+        raise RuntimeError("Respuesta inesperada de Binance Futures USDⓈ-M.")
+
+    base_assets: set[str] = set()
+    for market in data["symbols"]:
+        if not isinstance(market, dict) or market.get("status") != "TRADING":
             continue
-        dex_id = str(dex.get("id") or "")
-        attributes = dex.get("attributes")
-        name = (
-            str(attributes.get("name") or "")
-            if isinstance(attributes, dict)
-            else ""
-        )
-        if dex_id.casefold().startswith("uniswap") or name.casefold().startswith(
-            "uniswap"
-        ):
-            if dex_id and dex_id not in dex_ids:
-                dex_ids.append(dex_id)
-
-    if not dex_ids:
-        raise RuntimeError(f"CoinGecko no encontró DEXs de Uniswap en {network}.")
-    return dex_ids
-
-
-def get_uniswap_tokens_and_pools(
-    network: str,
-    dex_ids: list[str],
-    pool_pages: int,
-    plan: str,
-    api_key: str | None,
-) -> dict[str, dict[str, object]]:
-    """Suma volumen por token y guarda su pool Uniswap de mayor volumen."""
-    tokens: dict[str, dict[str, object]] = {}
-    for dex_id in dex_ids:
-        for page in range(1, pool_pages + 1):
-            print(
-                f"Consultando {network}/{dex_id}, página {page}/{pool_pages}...",
-                file=sys.stderr,
-            )
-            response = request_json(
-                (
-                    f"/onchain/networks/{quote(network, safe='')}/dexes/"
-                    f"{quote(dex_id, safe='')}/pools"
-                ),
-                {
-                    "page": page,
-                    "sort": "h24_volume_usd_desc",
-                    "include": "base_token,quote_token",
-                },
-                plan,
-                api_key,
-            )
-            if not isinstance(response, dict):
-                raise RuntimeError(
-                    f"Respuesta inesperada de pools para {network}/{dex_id}."
-                )
-            pools = response.get("data")
-            if not isinstance(pools, list):
-                raise RuntimeError(
-                    f"CoinGecko no devolvió pools para {network}/{dex_id}."
-                )
-            if not pools:
+        base_asset = market.get("baseAsset")
+        if not isinstance(base_asset, str) or not base_asset:
+            continue
+        base_asset = base_asset.upper()
+        base_assets.add(base_asset)
+        # Binance usa contratos multiplicados para algunos activos (p. ej. 1000SHIB).
+        for multiplier in ("1000000", "1000"):
+            if (
+                base_asset.startswith(multiplier)
+                and len(base_asset) > len(multiplier)
+            ):
+                base_assets.add(base_asset[len(multiplier) :])
                 break
-
-            included = response.get("included")
-            token_attributes = {
-                item.get("id"): item.get("attributes")
-                for item in included
-                if isinstance(item, dict)
-                and item.get("type") == "token"
-                and isinstance(item.get("attributes"), dict)
-            } if isinstance(included, list) else {}
-
-            for pool in pools:
-                if not isinstance(pool, dict):
-                    continue
-                attributes = pool.get("attributes")
-                relationships = pool.get("relationships")
-                if not isinstance(attributes, dict) or not isinstance(
-                    relationships, dict
-                ):
-                    continue
-                address = str(attributes.get("address") or "")
-                if not address:
-                    continue
-                volume_data = attributes.get("volume_usd")
-                volume_24h = (
-                    volume_data.get("h24") if isinstance(volume_data, dict) else None
-                )
-                try:
-                    volume = float(volume_24h)
-                except (TypeError, ValueError):
-                    volume = 0.0
-                if not math.isfinite(volume) or volume < 0:
-                    volume = 0.0
-
-                token_ids = set()
-                for side in ("base_token", "quote_token"):
-                    relation = relationships.get(side)
-                    relation_data = (
-                        relation.get("data") if isinstance(relation, dict) else None
-                    )
-                    if isinstance(relation_data, dict) and relation_data.get("id"):
-                        token_ids.add(str(relation_data["id"]))
-
-                for token_id in token_ids:
-                    token = token_attributes.get(token_id)
-                    coin_id = (
-                        token.get("coingecko_coin_id")
-                        if isinstance(token, dict)
-                        else None
-                    )
-                    if not isinstance(coin_id, str) or not coin_id:
-                        continue
-                    entry = tokens.setdefault(
-                        coin_id,
-                        {"volume": 0.0, "pool_volume": -1.0, "pool": ""},
-                    )
-                    entry["volume"] = float(entry["volume"]) + volume
-                    if volume > float(entry["pool_volume"]):
-                        entry["pool_volume"] = volume
-                        entry["pool"] = f"{network}:{address} ({dex_id})"
-
-            if len(pools) < POOLS_PER_PAGE:
-                break
-
-    if not tokens:
-        raise RuntimeError(
-            f"No se encontraron tokens con ID de CoinGecko en Uniswap/{network}."
-        )
-    return tokens
+    return base_assets
 
 
-def get_market_data(
-    coin_ids: set[str],
+def get_stablecoin_ids(
     currency: str,
     plan: str,
     api_key: str | None,
-) -> list[dict[str, object]]:
-    """Obtiene la capitalización de mercado de las monedas encontradas."""
-    ids = sorted(coin_ids)
-    coins: list[dict[str, object]] = []
-    for start in range(0, len(ids), COIN_IDS_PER_REQUEST):
-        chunk = ids[start : start + COIN_IDS_PER_REQUEST]
+) -> set[str]:
+    """Obtiene todas las monedas de la categoría stablecoins de CoinGecko."""
+    stablecoin_ids: set[str] = set()
+    page = 1
+    while True:
+        print(
+            f"Consultando stablecoins de CoinGecko, página {page}...",
+            file=sys.stderr,
+        )
         response = request_json(
             "/coins/markets",
             {
                 "vs_currency": currency,
-                "ids": ",".join(chunk),
+                "category": STABLECOIN_CATEGORY,
                 "order": "market_cap_desc",
-                "per_page": COIN_IDS_PER_REQUEST,
-                "page": 1,
+                "per_page": COINS_PER_PAGE,
+                "page": page,
+                "sparkline": "false",
+            },
+            plan,
+            api_key,
+        )
+        if not isinstance(response, list):
+            raise RuntimeError(
+                f"Respuesta inesperada al consultar la categoría {STABLECOIN_CATEGORY}."
+            )
+        for coin in response:
+            if isinstance(coin, dict):
+                coin_id = coin.get("id")
+                if isinstance(coin_id, str) and coin_id:
+                    stablecoin_ids.add(coin_id)
+        if len(response) < COINS_PER_PAGE:
+            break
+        page += 1
+    if not stablecoin_ids:
+        raise RuntimeError(
+            "CoinGecko no devolvió monedas para la categoría stablecoins; "
+            "se cancela para evitar incluir stablecoins por error."
+        )
+    return stablecoin_ids
+
+
+def get_market_data(
+    currency: str,
+    order: str,
+    top: int,
+    plan: str,
+    api_key: str | None,
+    excluded_ids: set[str],
+) -> list[dict[str, object]]:
+    """Obtiene monedas globales por páginas, ordenadas por una métrica."""
+    coins: dict[str, dict[str, object]] = {}
+    page = 1
+    while sum(has_market_data(coin) for coin in coins.values()) < top:
+        print(
+            f"Consultando mercado global ({order}), página {page}...",
+            file=sys.stderr,
+        )
+        response = request_json(
+            "/coins/markets",
+            {
+                "vs_currency": currency,
+                "order": order,
+                "per_page": COINS_PER_PAGE,
+                "page": page,
                 "sparkline": "false",
             },
             plan,
@@ -262,59 +209,104 @@ def get_market_data(
         )
         if not isinstance(response, list):
             raise RuntimeError(f"Respuesta inesperada de /coins/markets: {response}")
-        coins.extend(coin for coin in response if isinstance(coin, dict))
-    return coins
+        if not response:
+            break
+        for coin in response:
+            if not isinstance(coin, dict):
+                continue
+            coin_id = coin.get("id")
+            if (
+                isinstance(coin_id, str)
+                and coin_id
+                and coin_id not in excluded_ids
+            ):
+                coins[coin_id] = coin
+        if len(response) < COINS_PER_PAGE:
+            break
+        page += 1
+    return list(coins.values())
+
+
+def has_market_data(coin: dict[str, object]) -> bool:
+    """Excluye monedas sin capitalización o volumen de 24 h positivo."""
+    for field in ("market_cap", "total_volume"):
+        value = coin.get(field)
+        if (
+            not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value <= 0
+        ):
+            return False
+    return True
 
 
 def get_ranked_coins(
     coins: list[dict[str, object]],
-    field: str,
     top: int,
 ) -> list[dict[str, object]]:
-    """Ordena las monedas de mayor a menor por la métrica indicada."""
-
-    def metric(coin: dict[str, object]) -> float:
-        value = coin.get(field)
-        if isinstance(value, (int, float)) and math.isfinite(value):
-            return float(value)
-        return -1.0
-
-    ranked = [coin for coin in coins if metric(coin) >= 0]
-    return sorted(ranked, key=metric, reverse=True)[:top]
+    """Filtra por ambas métricas y ordena por capitalización, luego volumen."""
+    ranked = [coin for coin in coins if has_market_data(coin)]
+    return sorted(
+        ranked,
+        key=lambda coin: (float(coin["market_cap"]), float(coin["total_volume"])),
+        reverse=True,
+    )[:top]
 
 
-def print_ranking(
-    title: str,
+def format_symbols(coins: list[dict[str, object]]) -> str:
+    """Devuelve los símbolos tal como los proporciona CoinGecko, uno por línea."""
+    return "\n".join(
+        symbol
+        for coin in coins
+        if isinstance((symbol := coin.get("symbol")), str) and symbol
+    )
+
+
+def classify_binance_symbols(
     coins: list[dict[str, object]],
-    field: str,
-    currency: str,
-) -> None:
-    print(f"\n{title}")
-    for rank, coin in enumerate(coins, start=1):
-        name = str(coin.get("name") or "")
-        symbol = str(coin.get("symbol") or "").upper()
-        value = coin.get(field)
-        if not isinstance(value, (int, float)):
+    binance_base_assets: set[str],
+) -> tuple[list[str], list[str]]:
+    """Separa los símbolos de CoinGecko según estén listados en Binance USDⓈ-M."""
+    available: list[str] = []
+    unavailable: list[str] = []
+    for coin in coins:
+        symbol = coin.get("symbol")
+        if not isinstance(symbol, str) or not symbol:
             continue
-        pool = str(coin.get("uniswap_pool") or "sin pool")
-        print(
-            f"{rank:>2}. {name} ({symbol}) — {value:,.2f} {currency.upper()} "
-            f"| pool: {pool}"
-        )
+        target = available if symbol.upper() in binance_base_assets else unavailable
+        target.append(symbol)
+    return available, unavailable
+
+
+def format_binance_classification(
+    available: list[str],
+    unavailable: list[str],
+) -> str:
+    """Formatea ambas listas de disponibilidad, conservando el símbolo de CoinGecko."""
+
+    def format_list(symbols: list[str]) -> str:
+        return "\n".join(symbols) or "(ninguno)"
+
+    return (
+        "Están en Binance Futures USDⓈ-M:\n"
+        f"{format_list(available)}"
+        "\n\nNo están en Binance Futures USDⓈ-M:\n"
+        f"{format_list(unavailable)}"
+    )
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Rankea tokens de los pools Uniswap de mayor volumen, por "
-            "capitalización y volumen de trading en 24 horas."
+            "Devuelve símbolos globales filtrados por capitalización y volumen "
+            "de trading en 24 horas, excluyendo stablecoins."
         ),
         epilog=(
             "Autenticación: define COINGECKO_API_KEY en .env o en el entorno. "
             "Para una clave Pro, añade --plan pro "
             "(o define COINGECKO_API_PLAN=pro). "
             "Ejemplo: COINGECKO_API_KEY=tu_clave python "
-            "bin/test/coingecko_markets.py --top 20 --network eth. "
+            "bin/test/coingecko_markets.py --top 20. "
             "Obtén una clave en https://docs.coingecko.com/docs/setting-up-your-api-key"
         ),
     )
@@ -322,15 +314,12 @@ def parse_args() -> argparse.Namespace:
         "--top",
         type=int,
         default=10,
-        help="cantidad de monedas por lista (default: 10)",
+        help="cantidad máxima de símbolos a devolver (default: 10)",
     )
     parser.add_argument(
         "--currency",
         default="usd",
-        help=(
-            "moneda para capitalización; el volumen de Uniswap se muestra en USD "
-            "(default: usd)"
-        ),
+        help="moneda para capitalización y volumen de 24 h (default: usd)",
     )
     parser.add_argument(
         "--plan",
@@ -339,28 +328,15 @@ def parse_args() -> argparse.Namespace:
         help="plan de API: demo o pro (default: demo)",
     )
     parser.add_argument(
-        "--network",
-        default="eth",
-        help="red de GeckoTerminal (default: eth; por ejemplo: base o arbitrum)",
-    )
-    parser.add_argument(
-        "--pool-pages",
-        type=int,
-        default=5,
-        help=(
-            "páginas de pools por DEX; 20 pools por página, máximo 10 en Demo "
-            "(default: 5)"
-        ),
+        "--binance-usdm",
+        action="store_true",
+        help="separa los símbolos según estén listados en Binance Futures USDⓈ-M",
     )
     args = parser.parse_args()
     if args.top < 1:
         parser.error("--top debe ser al menos 1")
-    if not 1 <= args.pool_pages <= MAX_POOL_PAGES:
-        parser.error(f"--pool-pages debe estar entre 1 y {MAX_POOL_PAGES}")
     if not args.currency.strip():
         parser.error("--currency no puede estar vacío")
-    if not args.network.strip():
-        parser.error("--network no puede estar vacío")
     return args
 
 
@@ -371,56 +347,39 @@ def main() -> int:
     currency = args.currency.strip().lower()
 
     try:
-        dex_ids = get_uniswap_dexes(
-            args.network.strip().lower(),
-            args.plan,
-            api_key,
-        )
-        uniswap_tokens = get_uniswap_tokens_and_pools(
-            args.network.strip().lower(),
-            dex_ids,
-            args.pool_pages,
-            args.plan,
-            api_key,
-        )
-        market_data = get_market_data(
-            set(uniswap_tokens),
+        stablecoin_ids = get_stablecoin_ids(
             currency=currency,
             plan=args.plan,
             api_key=api_key,
+        )
+        market_data = get_market_data(
+            currency=currency,
+            order="market_cap_desc",
+            top=args.top,
+            plan=args.plan,
+            api_key=api_key,
+            excluded_ids=stablecoin_ids,
         )
     except RuntimeError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
 
-    for coin in market_data:
-        token_data = uniswap_tokens.get(str(coin.get("id")), {})
-        coin["uniswap_volume_24h_usd"] = token_data.get("volume", 0.0)
-        coin["uniswap_pool"] = token_data.get("pool", "")
-
-    by_market_cap = get_ranked_coins(market_data, "market_cap", args.top)
-    by_volume = get_ranked_coins(
-        market_data,
-        "uniswap_volume_24h_usd",
-        args.top,
-    )
-
-    print(
-        f"Rankings de CoinGecko — Uniswap en {args.network.strip().lower()} "
-        f"(hasta {args.pool_pages * POOLS_PER_PAGE} pools por DEX)"
-    )
-    print_ranking(
-        "Mayor capitalización de mercado",
-        by_market_cap,
-        "market_cap",
-        currency,
-    )
-    print_ranking(
-        "Mayor volumen de trading en Uniswap en 24 h",
-        by_volume,
-        "uniswap_volume_24h_usd",
-        "usd",
-    )
+    ranked_coins = get_ranked_coins(market_data, args.top)
+    if args.binance_usdm:
+        try:
+            binance_base_assets = get_binance_usdm_base_assets()
+        except RuntimeError as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 1
+        available, unavailable = classify_binance_symbols(
+            ranked_coins,
+            binance_base_assets,
+        )
+        print(format_binance_classification(available, unavailable))
+    else:
+        symbols = format_symbols(ranked_coins)
+        if symbols:
+            print(symbols)
     return 0
 
 
