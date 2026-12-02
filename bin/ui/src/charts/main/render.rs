@@ -448,7 +448,13 @@ pub fn show(
                 );
             }
         }
+
+        plot_ui.response().hover_pos()
     });
+    let crosshair_price = plot_response
+        .inner
+        .map(|pointer| plot_response.transform.value_from_position(pointer).y)
+        .filter(|price| price.is_finite());
 
     if let (Some(price), Some(galley)) = (latest_price, price_tag_galley) {
         let transform = &plot_response.transform;
@@ -485,6 +491,45 @@ pub fn show(
                 );
                 let axis_painter = ui.painter().with_clip_rect(axis_rect);
                 axis_painter.rect_filled(tag_rect, 0.0, LIME);
+                axis_painter.galley(
+                    egui::Align2::CENTER_CENTER
+                        .anchor_size(tag_rect.center(), galley.size())
+                        .min,
+                    galley,
+                    Color32::BLACK,
+                );
+            }
+        }
+    }
+
+    if let Some(price) = crosshair_price {
+        let transform = &plot_response.transform;
+        if transform.bounds().range_y().contains(&price) {
+            let frame = transform.frame();
+            let price_y = transform.position_from_point_y(price);
+            let galley = ui.painter().layout_no_wrap(
+                format_price(price),
+                egui::FontId::monospace(11.0),
+                Color32::BLACK,
+            );
+            let tag_height = galley.size().y + 6.0;
+            let tag_center_y = price_y.clamp(
+                frame.top() + tag_height * 0.5,
+                frame.bottom() - tag_height * 0.5,
+            );
+            let axis_rect = egui::Rect::from_min_max(
+                egui::pos2(frame.right(), frame.top()),
+                egui::pos2(chart_rect.right(), frame.bottom()),
+            )
+            .intersect(ui.clip_rect());
+
+            if axis_rect.width() > 0.0 {
+                let tag_rect = egui::Rect::from_center_size(
+                    egui::pos2(axis_rect.center().x, tag_center_y),
+                    egui::vec2(axis_rect.width(), tag_height),
+                );
+                let axis_painter = ui.painter().with_clip_rect(axis_rect);
+                axis_painter.rect_filled(tag_rect, 0.0, Color32::from_gray(220));
                 axis_painter.galley(
                     egui::Align2::CENTER_CENTER
                         .anchor_size(tag_rect.center(), galley.size())
