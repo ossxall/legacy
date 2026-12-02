@@ -6,7 +6,7 @@ metadata:
     app.kubernetes.io/name: feed
     app.kubernetes.io/instance: twelvedata-eurusd
 spec:
-  replicas: 1
+  replicas: 0
   selector:
     matchLabels:
       app.kubernetes.io/name: feed
