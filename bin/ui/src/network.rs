@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    env,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -26,10 +25,10 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use crate::{
     app_log::AppLogger,
+    config::UiConfig,
     market::{CalculationInput, FeedKey, FeedStatus, MAX_HISTORY_LIMIT},
 };
 
-const DEFAULT_FEED_URL: &str = "http://127.0.0.1:8788";
 const HISTORY_TIMEOUT: Duration = Duration::from_secs(30);
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 
@@ -76,7 +75,7 @@ pub struct NetworkRuntime {
 }
 
 impl NetworkRuntime {
-    pub fn new(logger: AppLogger) -> Self {
+    pub fn new(logger: AppLogger, config: &UiConfig) -> Self {
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("ui-network")
@@ -84,7 +83,7 @@ impl NetworkRuntime {
             .build()
             .expect("failed to create Tokio runtime");
         let (sender, receiver) = unbounded_channel();
-        let endpoints = Endpoints::from_env();
+        let endpoints = Endpoints::from_config(config);
         logger.info(
             None,
             format!(
@@ -107,12 +106,10 @@ struct Endpoints {
 }
 
 impl Endpoints {
-    fn from_env() -> Self {
-        let base_url =
-            env::var("UI_FEED_URL").unwrap_or_else(|_| DEFAULT_FEED_URL.to_string());
-        let base_url = base_url.trim_end_matches('/');
+    fn from_config(config: &UiConfig) -> Self {
+        let base_url = config.feed_url.trim_end_matches('/');
         let history_url = format!("{base_url}/live/feed/klines");
-        let websocket_url = env::var("UI_FEED_WEBSOCKET_URL").unwrap_or_else(|_| {
+        let websocket_url = config.feed_websocket_url.clone().unwrap_or_else(|| {
             let websocket_base = if let Some(rest) = base_url.strip_prefix("https://") {
                 format!("wss://{rest}")
             } else if let Some(rest) = base_url.strip_prefix("http://") {

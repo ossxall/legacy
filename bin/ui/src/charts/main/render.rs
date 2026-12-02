@@ -474,13 +474,17 @@ pub fn show(
             .intersect(ui.clip_rect());
 
             if axis_rect.width() > 0.0 {
-                ui.painter().with_clip_rect(*frame).line_segment(
-                    [
-                        egui::pos2(frame.left(), price_y),
-                        egui::pos2(frame.right(), price_y),
-                    ],
-                    Stroke::new(1.2, LIME),
-                );
+                let price_line_painter = ui.painter().with_clip_rect(*frame);
+                let latest_bar_x = bars.last().map(|bar| {
+                    transform.position_from_point_x(
+                        bar.candle.timestamp_ms as f64 / 1_000.0 + half_bar_width,
+                    )
+                });
+                let mut dot_x = latest_bar_x.unwrap_or(frame.left()).max(frame.left());
+                while dot_x <= frame.right() {
+                    price_line_painter.circle_filled(egui::pos2(dot_x, price_y), 0.65, LIME);
+                    dot_x += 4.0;
+                }
 
                 let tag_rect = egui::Rect::from_center_size(
                     egui::pos2(axis_rect.center().x, tag_center_y),

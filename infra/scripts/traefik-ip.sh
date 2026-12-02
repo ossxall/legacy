@@ -1,0 +1,1 @@
+kubectl get svc traefik -n traefik

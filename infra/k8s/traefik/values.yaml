@@ -5,4 +5,5 @@ providers:
     enabled: false
 
 service:
-  type: LoadBalancer
+  spec:
+    type: LoadBalancer

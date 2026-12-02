@@ -11,8 +11,18 @@ común, sin desplegar workloads todavía.
 según los parámetros `source` y `symbol`, conservando las rutas actuales de la
 API. La UI puede usar una única dirección base mediante `UI_FEED_URL`.
 
-K3s incluye Traefik por defecto. En DOKS y Minikube, instala Traefik con Helm
-antes de aplicar los manifiestos:
+K3s incluye Traefik por defecto. Para Minikube, instala Traefik desde la raíz
+del repositorio:
+
+```bash
+./infra/scripts/helm.sh
+./infra/scripts/install-traefik-minikube.sh
+```
+
+`infra/scripts/helm.sh` instala la última versión estable de Helm 4 en Linux y
+verifica su checksum. `install-traefik-minikube.sh` comprueba que Minikube esté
+activo, instala el chart con los valores del proyecto y verifica sus CRDs. Para
+usar otro perfil, define `MINIKUBE_PROFILE`. En DOKS, instala Traefik con Helm:
 
 ```bash
 helm repo add traefik https://traefik.github.io/charts

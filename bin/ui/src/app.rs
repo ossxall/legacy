@@ -16,6 +16,7 @@ use crate::{
     charts::{
         self, Chart, ChartKind, IndicatorSnapshot, IndicatorWorkerConfig, spawn_indicator_worker,
     },
+    config::UiConfig,
     market::{
         CalculationWorkerConfig, ChartDataRequest, ChartSnapshot, DEFAULT_HISTORY_LIMIT, FeedKey,
         FeedStatus, spawn_calculation_worker,
@@ -103,11 +104,11 @@ enum TabAction {
 }
 
 impl ChartApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, config: UiConfig) -> Self {
         theme::set_green_dark_theme(&cc.egui_ctx);
         let logger = AppLogger::new(cc.egui_ctx.clone());
         logger.info(None, "Aplicación iniciada");
-        let network = NetworkRuntime::new(logger.clone());
+        let network = NetworkRuntime::new(logger.clone(), &config);
 
         Self {
             tabs: Vec::new(),
@@ -128,8 +129,7 @@ impl ChartApp {
             stop_loss_copied_price: None,
             initial_setup_open: true,
             initial_source: "binance".to_string(),
-            initial_symbol: std::env::var("UI_SYMBOL")
-                .unwrap_or_else(|_| "BTCUSDT".to_string()),
+            initial_symbol: config.symbol,
             initial_timeframe: "1m".to_string(),
         }
     }

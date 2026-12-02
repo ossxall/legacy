@@ -23,8 +23,13 @@ Por defecto, la UI conecta a `http://127.0.0.1:8788` y utiliza:
 Configura otra dirección base con `UI_FEED_URL` (por ejemplo,
 `http://localhost:8788`). Para indicar un endpoint WebSocket completo,
 define `UI_FEED_WEBSOCKET_URL`. El símbolo inicial puede fijarse con
-`UI_SYMBOL`. La UI permite elegir Binance o Twelve Data; selecciona un símbolo
-que tenga un feed desplegado. En el overlay Kubernetes actual, Twelve Data
+`UI_SYMBOL`. La UI carga opcionalmente `.env` desde la raíz del proyecto y
+`bin/ui/.env` y `bin/ui/.env.dev`, en ese orden; los archivos locales tienen
+prioridad sobre el de la raíz, y las variables exportadas en el entorno tienen
+prioridad sobre todos los archivos. `bin/ui/.env.dev` es adecuado para la
+configuración local y no se versiona. La UI permite elegir Binance o Twelve Data;
+selecciona un símbolo que tenga un feed desplegado. En el overlay Kubernetes
+actual, Twelve Data
 dispone de `EUR/USD`. La UI ofrece timeframes desde `1m` hasta `1w`; el feed
 también admite `1M`, que no se ofrece en la UI porque su duración depende del
 mes calendario.
