@@ -32,7 +32,7 @@ if ! minikube image ls | grep -Fxq "docker.io/$IMAGE"; then
   NEEDS_BUILD=1
 fi
 
-for deployment in feed-binance-btcusdt feed-binance-adausdt; do
+for deployment in feed-binance-btcusdt feed-binance-adausdt feed-twelvedata-eurusd; do
   if ! kubectl get deployment "$deployment" -n default \
     -o "jsonpath={.spec.template.metadata.annotations.feed\\.dev/source-hash}" 2>/dev/null \
     | grep -Fxq "$SOURCE_HASH"; then

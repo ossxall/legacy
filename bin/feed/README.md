@@ -1,11 +1,11 @@
-# Rust Binance OHLCV feed
+# Rust OHLCV feed
 
 `bin/feed` es el servicio Rust. Cada proceso
-atiende **un solo par source-symbol** (por ahora, Binance y un símbolo), pero
-todos los despliegues usan la misma imagen. El símbolo se selecciona con
-`FEED_SYMBOL`; no se descarga el intervalo pedido por el cliente: la fuente
-siempre es Binance USDⓈ-M Futures con velas `1m`, y los intervalos mayores se
-resamplean desde esas velas.
+atiende **un solo par source-symbol**; todos los despliegues usan la misma
+imagen. El símbolo se selecciona con `FEED_SYMBOL`; no se descarga el intervalo
+pedido por el cliente: ambas fuentes entregan velas `1m` y los intervalos
+mayores se resamplean desde esas velas. Las fuentes disponibles son Binance
+USDⓈ-M Futures (`binance`) y Twelve Data (`twelvedata`).
 
 ## API
 
@@ -21,23 +21,26 @@ Timeframes: `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `8h`,
 cronológico ascendente. Los agregados solo se marcan cerrados si tienen todas
 las velas fuente cerradas.
 
-El WebSocket envía un mensaje `snapshot` al conectar y luego mensajes `candle`
-al recibir actualizaciones Binance 1m. El JSON mantiene el contrato de
-`bin/feed` para que los consumidores existentes puedan cambiar de servicio sin
-cambiar el formato.
+El WebSocket del feed envía un mensaje `snapshot` al conectar y luego mensajes
+`candle` al recibir actualizaciones de la fuente. Binance usa su stream WebSocket;
+Twelve Data sondea su endpoint REST de series temporales. El JSON mantiene el
+contrato de `bin/feed` para que los consumidores puedan cambiar de fuente sin
+cambiar el formato. Twelve Data solo proporciona OHLCV en este endpoint; los
+campos de volumen cotizado, operaciones y volumen taker se almacenan como cero.
 
 ## Configuración
 
 | Variable | Predeterminado | Uso |
 | --- | --- | --- |
-| `FEED_SOURCE` | `binance` | Única fuente soportada |
-| `FEED_SYMBOL` | `BTCUSDT` | Símbolo exclusivo de este proceso |
+| `FEED_SOURCE` | `binance` | `binance` o `twelvedata` |
+| `FEED_SYMBOL` | `BTCUSDT` | Símbolo exclusivo de este proceso (por ejemplo, `AAPL` o `EUR/USD` para Twelve Data) |
+| `FEED_TWELVEDATA_API_KEY` | — | API key obligatoria para `FEED_SOURCE=twelvedata` |
 | `FEED_DB_PATH` | `data/feed.db` | SQLite; rutas relativas se resuelven desde `bin/feed` |
 | `FEED_START_DATE` | `2026-11-01` | Inicio del backfill (`YYYY-MM-DD`) |
 | `FEED_STATUS_HOST` | `0.0.0.0` | Dirección HTTP |
 | `FEED_STATUS_PORT` | `8788` | Puerto HTTP y WebSocket |
-| `FEED_REST_REPAIR_INTERVAL` | `60` | Segundos entre reparaciones REST |
-| `FEED_REST_TIMEOUT` | `20` | Timeout REST en segundos |
+| `FEED_REST_REPAIR_INTERVAL` | `60` | Segundos entre reparaciones REST y sondeos de Twelve Data |
+| `FEED_REST_TIMEOUT` | `20` | Timeout de peticiones REST en segundos |
 | `FEED_WS_CONNECT_TIMEOUT` | `10` | Timeout al conectar a Binance |
 | `FEED_LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn` o `error` |
 
@@ -60,16 +63,21 @@ cp -n bin/feed/.env.example bin/feed/.env.dev
 cargo run --release --manifest-path bin/feed/Cargo.toml
 ```
 
-El proceso carga `bin/feed/.env.dev` automáticamente, sin importar el
-directorio desde el que se ejecute. Las variables ya exportadas en el entorno
-tienen prioridad sobre el archivo. `.env.dev` es opcional, está ignorado por
-Git y no se copia en la imagen; Kubernetes configura el Deployment mediante
-variables de entorno.
+El proceso carga el `.env` de la raíz del proyecto, `bin/feed/.env` y
+`bin/feed/.env.dev` automáticamente, sin importar el directorio desde el que se
+ejecute. En caso de repetirse una variable, los archivos locales tienen
+prioridad sobre el `.env` de la raíz y `.env.dev` sobre `bin/feed/.env`; las
+variables exportadas en el entorno tienen prioridad sobre todos los archivos.
+Para Twelve Data define `FEED_TWELVEDATA_API_KEY` en uno de esos archivos. Los
+archivos `.env` son opcionales; `.env.dev` está ignorado por Git y no se copia
+en la imagen. Kubernetes configura el Deployment mediante variables de entorno.
 
 ## Kubernetes
 
 Los manifiestos Kustomize están en `infra/k8s/`: `dev/` crea instancias
-independientes para `binance/BTCUSDT` y `binance/ADAUSDT`, cada una con su
-Deployment y Service. Todos los recursos usan el namespace `default`.
+independientes para `binance/BTCUSDT`, `binance/ADAUSDT` y
+`twelvedata/EUR/USD`, cada una con su Deployment y Service. Twelve Data lee
+`FEED_TWELVEDATA_API_KEY` desde el Secret `feed-twelvedata-credentials`.
+Todos los recursos usan el namespace `default`.
 `base/` guarda la configuración común; `prod/` no despliega workloads todavía. Consulta
 [`infra/k8s/README.md`](../../infra/k8s/README.md) para iniciar Skaffold.

@@ -67,7 +67,7 @@ async fn main() -> Result<()> {
 
     let _ = shutdown_tx.send(true);
     finish_task("REST repair", rest_task).await;
-    finish_task("Binance WebSocket", websocket_task).await;
+    finish_task("source stream", websocket_task).await;
     serve_result.context("feed HTTP server failed")
 }
 

@@ -25,6 +25,16 @@ El overlay crea:
 | --- | --- | --- | --- |
 | `feed-binance-btcusdt` | `binance` | `BTCUSDT` | `feed-binance-btcusdt:8788` |
 | `feed-binance-adausdt` | `binance` | `ADAUSDT` | `feed-binance-adausdt:8788` |
+| `feed-twelvedata-eurusd` | `twelvedata` | `EUR/USD` | `feed-twelvedata-eurusd:8788` |
+
+El Deployment Twelve Data requiere el Secret `feed-twelvedata-credentials`,
+con la clave `FEED_TWELVEDATA_API_KEY`. Créalo antes de iniciar Skaffold,
+exportando la variable localmente (no guardes el valor en el manifiesto):
+
+```bash
+kubectl create secret generic feed-twelvedata-credentials -n default \
+  --from-literal=FEED_TWELVEDATA_API_KEY="$FEED_TWELVEDATA_API_KEY"
+```
 
 Cada Service es `ClusterIP` y se puede consumir dentro del clúster por DNS,
 por ejemplo `http://feed-binance-btcusdt.default:8788`. Cada Pod guarda su

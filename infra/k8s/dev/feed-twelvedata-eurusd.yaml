@@ -1,0 +1,98 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: feed-twelvedata-eurusd
+  labels:
+    app.kubernetes.io/name: feed
+    app.kubernetes.io/instance: twelvedata-eurusd
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: feed
+      app.kubernetes.io/instance: twelvedata-eurusd
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: feed
+        app.kubernetes.io/instance: twelvedata-eurusd
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: feed
+          image: microstructure/feed:dev
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 8788
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: feed-defaults
+          env:
+            - name: FEED_SOURCE
+              value: twelvedata
+            - name: FEED_SYMBOL
+              value: EUR/USD
+            - name: FEED_TWELVEDATA_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: feed-twelvedata-credentials
+                  key: FEED_TWELVEDATA_API_KEY
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: feed-twelvedata-eurusd
+  labels:
+    app.kubernetes.io/name: feed
+    app.kubernetes.io/instance: twelvedata-eurusd
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: feed
+    app.kubernetes.io/instance: twelvedata-eurusd
+  ports:
+    - name: http
+      port: 8788
+      targetPort: http
+      protocol: TCP

@@ -4,6 +4,7 @@ use futures_util::{future::BoxFuture, stream::BoxStream};
 use std::sync::Arc;
 
 pub mod binance;
+pub mod twelvedata;
 
 /// Provider adapter contract. Implementations return canonical normalized
 /// candles for both history and live updates.
@@ -20,8 +21,8 @@ pub trait CandleSource: Send + Sync {
         end_ms: i64,
     ) -> BoxFuture<'a, Result<Vec<Candle>>>;
 
-    /// Connect to the provider's live 1m stream. Each emitted bar must already
-    /// use the shared normalized `Candle` representation.
+    /// Subscribe to live 1m updates. Sources without a native stream may poll;
+    /// each emitted bar must use the shared normalized `Candle` representation.
     fn subscribe<'a>(
         &'a self,
         symbol: &'a str,
@@ -31,6 +32,9 @@ pub trait CandleSource: Send + Sync {
 pub fn create(config: &Config) -> Result<Arc<dyn CandleSource>> {
     match config.source.as_str() {
         "binance" => Ok(Arc::new(binance::BinanceSource::new(config)?)),
-        source => bail!("unsupported FEED_SOURCE {source:?}; available sources: binance"),
+        "twelvedata" => Ok(Arc::new(twelvedata::TwelveDataSource::new(config)?)),
+        source => {
+            bail!("unsupported FEED_SOURCE {source:?}; available sources: binance, twelvedata")
+        }
     }
 }

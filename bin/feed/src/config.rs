@@ -7,9 +7,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const LOCAL_ENV_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.env.dev");
+const PROJECT_ENV_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.env");
+const LOCAL_ENV_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.env");
+const LOCAL_DEV_ENV_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.env.dev");
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     pub source: String,
     pub symbol: String,
@@ -20,11 +22,12 @@ pub struct Config {
     pub rest_timeout_secs: u64,
     pub ws_connect_timeout_secs: u64,
     pub log_level: String,
+    pub twelve_data_api_key: Option<String>,
 }
 
 impl Config {
     pub fn from_env() -> Result<Self> {
-        let local_env = load_local_env(Path::new(LOCAL_ENV_FILE))?;
+        let local_env = load_local_env()?;
         let source = env_value("FEED_SOURCE", "binance", &local_env)?
             .trim()
             .to_ascii_lowercase();
@@ -41,10 +44,12 @@ impl Config {
             .to_ascii_uppercase();
         ensure!(
             (2..=30).contains(&symbol.len())
-                && symbol
-                    .bytes()
-                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit()),
-            "FEED_SYMBOL must contain 2-30 uppercase ASCII letters or digits"
+                && symbol.bytes().all(|byte| {
+                    byte.is_ascii_uppercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'/' | b'.' | b'-')
+                }),
+            "FEED_SYMBOL must contain 2-30 uppercase ASCII letters, digits, '/', '.' or '-'"
         );
 
         let start_date = env_value("FEED_START_DATE", "2026-11-01", &local_env)?;
@@ -113,6 +118,19 @@ impl Config {
             bail!("FEED_LOG_LEVEL must be trace, debug, info, warn, or error");
         }
 
+        let twelve_data_api_key = env_value("FEED_TWELVEDATA_API_KEY", "", &local_env)?
+            .trim()
+            .to_string();
+        let twelve_data_api_key = if source == "twelvedata" {
+            ensure!(
+                !twelve_data_api_key.is_empty(),
+                "FEED_TWELVEDATA_API_KEY is required when FEED_SOURCE=twelvedata"
+            );
+            Some(twelve_data_api_key)
+        } else {
+            None
+        };
+
         let configured_interval = match env::var("FEED_INTERVAL") {
             Ok(value) => Some(value),
             Err(env::VarError::NotPresent) => local_env.get("FEED_INTERVAL").cloned(),
@@ -121,7 +139,7 @@ impl Config {
         if let Some(interval) = configured_interval
             && interval != "1m"
         {
-            tracing::warn!(configured = %interval, "FEED_INTERVAL is ignored; Binance is always consumed at 1m");
+            tracing::warn!(configured = %interval, "FEED_INTERVAL is ignored; all sources are consumed at 1m");
         }
 
         Ok(Self {
@@ -134,6 +152,7 @@ impl Config {
             rest_timeout_secs,
             ws_connect_timeout_secs,
             log_level,
+            twelve_data_api_key,
         })
     }
 }
@@ -149,15 +168,27 @@ fn env_value(name: &str, default: &str, local_env: &HashMap<String, String>) -> 
     }
 }
 
-fn load_local_env(path: &Path) -> Result<HashMap<String, String>> {
-    let contents = match fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
-        Err(error) => {
-            return Err(error).with_context(|| format!("could not read {}", path.display()));
+fn load_local_env() -> Result<HashMap<String, String>> {
+    let mut values = HashMap::new();
+    for path in [
+        Path::new(PROJECT_ENV_FILE),
+        Path::new(LOCAL_ENV_FILE),
+        Path::new(LOCAL_DEV_ENV_FILE),
+    ] {
+        let contents = match fs::read_to_string(path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("could not read {}", path.display()));
+            }
+        };
+        for (name, value) in
+            parse_env_contents(&contents).with_context(|| format!("invalid {}", path.display()))?
+        {
+            values.insert(name, value);
         }
-    };
-    parse_env_contents(&contents).with_context(|| format!("invalid {}", path.display()))
+    }
+    Ok(values)
 }
 
 fn parse_env_contents(contents: &str) -> Result<HashMap<String, String>> {
