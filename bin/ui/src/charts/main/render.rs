@@ -178,14 +178,33 @@ pub fn show(
     } else {
         (x_min, x_max)
     };
+    let latest_price = bars
+        .last()
+        .map(|bar| bar.candle.close)
+        .filter(|price| price.is_finite() && *price > 0.0);
+    let price_tag_galley = latest_price.map(|price| {
+        ui.painter().layout_no_wrap(
+            format_price(price),
+            egui::FontId::monospace(11.0),
+            Color32::BLACK,
+        )
+    });
+    let chart_rect = ui.available_rect_before_wrap();
     let mut plot = Plot::new(("ohlcv-main", feed_id, chart_id))
         .height(ui.available_height().max(120.0))
         .default_x_bounds(x_min, x_max)
         .auto_bounds(egui::Vec2b::new(false, true))
+        .y_axis_min_width(
+            price_tag_galley
+                .as_ref()
+                .map_or(48.0, |galley| galley.size().x + 10.0)
+                .max(48.0),
+        )
         .link_axis(x_link, egui::Vec2b::new(true, false))
         .set_margin_fraction(egui::Vec2::new(0.05, 0.12))
         .grid_color(GRID.linear_multiply(0.1))
         .y_axis_position(HPlacement::Right)
+        .y_axis_formatter(|mark, _range| format_price(mark.value))
         .show_axes(egui::Vec2b::new(true, true))
         .show_x(true)
         .allow_zoom(egui::Vec2b::new(true, true))
@@ -196,7 +215,7 @@ pub fn show(
     if fit_to_content {
         plot = plot.reset();
     }
-    plot.show(ui, |plot_ui| {
+    let plot_response = plot.show(ui, |plot_ui| {
         if let Some((axis, bounds)) = inverted_axis_zoom {
             match axis {
                 Axis::X => plot_ui.set_plot_bounds_x(bounds.range_x()),
@@ -414,6 +433,48 @@ pub fn show(
             }
         }
     });
+
+    if let (Some(price), Some(galley)) = (latest_price, price_tag_galley) {
+        let transform = &plot_response.transform;
+        if transform.bounds().range_y().contains(&price) {
+            let frame = transform.frame();
+            let price_y = transform.position_from_point_y(price);
+            let tag_height = galley.size().y + 6.0;
+            let tag_center_y = price_y.clamp(
+                frame.top() + tag_height * 0.5,
+                frame.bottom() - tag_height * 0.5,
+            );
+            let axis_rect = egui::Rect::from_min_max(
+                egui::pos2(frame.right(), frame.top()),
+                egui::pos2(chart_rect.right(), frame.bottom()),
+            )
+            .intersect(ui.clip_rect());
+
+            if axis_rect.width() > 0.0 {
+                ui.painter().with_clip_rect(*frame).line_segment(
+                    [
+                        egui::pos2(frame.left(), price_y),
+                        egui::pos2(frame.right(), price_y),
+                    ],
+                    Stroke::new(1.2, LIME),
+                );
+
+                let tag_rect = egui::Rect::from_center_size(
+                    egui::pos2(axis_rect.center().x, tag_center_y),
+                    egui::vec2(axis_rect.width(), tag_height),
+                );
+                let axis_painter = ui.painter().with_clip_rect(axis_rect);
+                axis_painter.rect_filled(tag_rect, 0.0, LIME);
+                axis_painter.galley(
+                    egui::Align2::CENTER_CENTER
+                        .anchor_size(tag_rect.center(), galley.size())
+                        .min,
+                    galley,
+                    Color32::BLACK,
+                );
+            }
+        }
+    }
 }
 
 fn add_wave_fills(plot_ui: &mut PlotUi<'_>, chart_id: u64, points: &[WavePoint]) {
@@ -529,6 +590,10 @@ fn format_live_price(price: f64) -> String {
     format!("{price:.10}")
 }
 
+fn format_price(price: f64) -> String {
+    format!("{price:.2}")
+}
+
 fn inverted_axis_zoom_factor(delta: f32) -> f32 {
     1.0 + (-0.02 * delta).clamp(-1.0, 1.0)
 }
@@ -603,13 +668,22 @@ fn reverse_axis_zoom_drag(
 
 #[cfg(test)]
 mod tests {
-    use super::{format_live_price, inverted_axis_zoom_factor};
+    use super::{format_live_price, format_price, inverted_axis_zoom_factor};
 
     #[test]
     fn live_price_format_keeps_trailing_and_leading_zeroes() {
         assert_eq!(format_live_price(123.45), "123.4500000000");
         assert_eq!(format_live_price(0.0000123), "0.0000123000");
         assert_eq!(format_live_price(0.0), "0.0000000000");
+    }
+
+    #[test]
+    fn price_format_uses_two_fixed_decimals() {
+        assert_eq!(format_price(123.456), "123.46");
+        assert_eq!(format_price(123.4), "123.40");
+        assert_eq!(format_price(12.0), "12.00");
+        assert_eq!(format_price(0.4), "0.40");
+        assert_eq!(format_price(0.0000123), "0.00");
     }
 
     #[test]
