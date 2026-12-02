@@ -1,0 +1,83 @@
+# Legacy UI · OHLCV
+
+`legacy-ui` consume el servicio `bin/feed`: history OHLCV por HTTP y velas vivas
+por WebSocket. Para iniciar el feed desde la raíz del repositorio:
+
+```bash
+bin/feed/.venv/bin/python bin/feed/run.py
+```
+
+Inicia la interfaz con:
+
+```bash
+cargo run --manifest-path bin/legacy-ui/Cargo.toml
+```
+
+Por defecto, la UI conecta a `http://127.0.0.1:8788` y utiliza:
+
+- `GET /live/feed/klines?source=binance&symbol=BTCUSDT&timeframe=1m&limit=1000`
+  para history.
+- `ws://127.0.0.1:8788/live/feed/ws?source=binance&symbol=BTCUSDT&timeframe=1m`
+  para el snapshot inicial y actualizaciones live.
+
+Configura otra dirección base con `LEGACY_UI_FEED_URL` (por ejemplo,
+`http://localhost:8788`). Para indicar un endpoint WebSocket completo,
+define `LEGACY_UI_FEED_WEBSOCKET_URL`. El símbolo inicial puede fijarse con
+`LEGACY_UI_SYMBOL`. El feed sirve un solo símbolo, definido por `FEED_SYMBOL`;
+selecciona ese mismo símbolo en la interfaz. Fuente admitida: Binance. La UI
+ofrece timeframes desde `1m` hasta `1w`; el feed también admite
+`1M`, que no se ofrece en la UI porque su duración depende del mes calendario.
+
+## Datos y gráficos
+
+Las velas contienen únicamente timestamp y OHLCV (`open_time`, `open`, `high`,
+`low`, `close`, `volume`); `is_closed` se conserva como metadato de finalización.
+History y live se reconcilian por timestamp en el worker de mercado de cada
+pestaña. Cada snapshot ordenado es inmutable y compartido con sus Charts mediante
+`Arc`. Los datos live actualizan la vela abierta; una vela cerrada no vuelve a
+abrirse por una actualización atrasada.
+
+El catálogo incluye solo:
+
+- **Main · OHLCV**: velas, volumen y EMA 55/200.
+- **ADX · Dirección**: ADX 14 y líneas direccionales opcionales, calculadas desde
+  high, low y close.
+
+Cada pestaña conserva sus Charts, su feed y sus snapshots. Los cálculos de EMA y
+ADX se ejecutan fuera del render en un worker de indicadores por pestaña, que
+publica resultados inmutables asociados a la generación del snapshot de mercado.
+La página 1 muestra únicamente el Chart Main y ocupa toda el área disponible.
+Los demás Charts se distribuyen en las páginas siguientes, hasta cuatro por
+página; el máximo por pestaña sigue siendo de ocho Charts. Sus ventanas se pueden
+redimensionar y mover, y los controles de página permiten navegar entre ellas.
+
+La carga inicial solicita suficiente historia para calentar la EMA 200 (1.000
+velas). «Cargar 50 velas más» aumenta la consulta hasta el máximo de 1.500 del
+feed. Las respuestas HTTP y los mensajes WebSocket se reconcilian por timestamp.
+El botón «Logs» muestra configuración de endpoints, estado de conexiones,
+operaciones de history y errores; no registra cada actualización live.
+
+```text
+                  ┌────────────────────────────┐
+                  │ bin/feed · HTTP / WebSocket│
+                  └──────────────┬─────────────┘
+                                 │ OHLCV
+                                 ▼
+                  ┌────────────────────────────┐
+                  │ Worker de mercado por tab  │
+                  │ parsea y reconcilia velas  │
+                  └────────┬────────────┬──────┘
+                           │            │ señal coalescida
+       watch: Arc<ChartSnapshot>        ▼
+                           │    ┌────────────────────────────┐
+                           │    │ Worker de indicadores       │◄── plan de Charts
+                           │    │ EMA 55/200 y ADX 14         │
+                           │    └────────────┬───────────────┘
+                           │                 │
+                           │      watch: Arc<IndicatorSnapshot>
+                           ▼                 ▼
+                  ┌────────────────────────────┐
+                  │ ChartApp / render          │
+                  │ Main OHLCV y ADX           │
+                  └────────────────────────────┘
+```
