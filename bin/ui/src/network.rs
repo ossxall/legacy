@@ -79,7 +79,7 @@ impl NetworkRuntime {
     pub fn new(logger: AppLogger) -> Self {
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
-            .thread_name("legacy-ui-network")
+            .thread_name("ui-network")
             .enable_all()
             .build()
             .expect("failed to create Tokio runtime");
@@ -109,10 +109,10 @@ struct Endpoints {
 impl Endpoints {
     fn from_env() -> Self {
         let base_url =
-            env::var("LEGACY_UI_FEED_URL").unwrap_or_else(|_| DEFAULT_FEED_URL.to_string());
+            env::var("UI_FEED_URL").unwrap_or_else(|_| DEFAULT_FEED_URL.to_string());
         let base_url = base_url.trim_end_matches('/');
         let history_url = format!("{base_url}/live/feed/klines");
-        let websocket_url = env::var("LEGACY_UI_FEED_WEBSOCKET_URL").unwrap_or_else(|_| {
+        let websocket_url = env::var("UI_FEED_WEBSOCKET_URL").unwrap_or_else(|_| {
             let websocket_base = if let Some(rest) = base_url.strip_prefix("https://") {
                 format!("wss://{rest}")
             } else if let Some(rest) = base_url.strip_prefix("http://") {

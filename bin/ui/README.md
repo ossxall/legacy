@@ -1,6 +1,6 @@
-# Legacy UI · OHLCV
+# UI · OHLCV
 
-`legacy-ui` consume el servicio `bin/feed`: history OHLCV por HTTP y velas vivas
+`ui` consume el servicio `bin/feed`: history OHLCV por HTTP y velas vivas
 por WebSocket. Para iniciar el feed desde la raíz del repositorio:
 
 ```bash
@@ -10,7 +10,7 @@ bin/feed/.venv/bin/python bin/feed/run.py
 Inicia la interfaz con:
 
 ```bash
-cargo run --manifest-path bin/legacy-ui/Cargo.toml
+cargo run --manifest-path bin/ui/Cargo.toml
 ```
 
 Por defecto, la UI conecta a `http://127.0.0.1:8788` y utiliza:
@@ -20,10 +20,10 @@ Por defecto, la UI conecta a `http://127.0.0.1:8788` y utiliza:
 - `ws://127.0.0.1:8788/live/feed/ws?source=binance&symbol=BTCUSDT&timeframe=1m`
   para el snapshot inicial y actualizaciones live.
 
-Configura otra dirección base con `LEGACY_UI_FEED_URL` (por ejemplo,
+Configura otra dirección base con `UI_FEED_URL` (por ejemplo,
 `http://localhost:8788`). Para indicar un endpoint WebSocket completo,
-define `LEGACY_UI_FEED_WEBSOCKET_URL`. El símbolo inicial puede fijarse con
-`LEGACY_UI_SYMBOL`. El feed sirve un solo símbolo, definido por `FEED_SYMBOL`;
+define `UI_FEED_WEBSOCKET_URL`. El símbolo inicial puede fijarse con
+`UI_SYMBOL`. El feed sirve un solo símbolo, definido por `FEED_SYMBOL`;
 selecciona ese mismo símbolo en la interfaz. Fuente admitida: Binance. La UI
 ofrece timeframes desde `1m` hasta `1w`; el feed también admite
 `1M`, que no se ofrece en la UI porque su duración depende del mes calendario.

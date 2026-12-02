@@ -15,7 +15,7 @@ fn main() -> eframe::Result {
     };
 
     eframe::run_native(
-        "Legacy UI · OHLCV",
+        "UI · OHLCV",
         options,
         Box::new(|cc| Ok(Box::new(app::ChartApp::new(cc)))),
     )

@@ -125,7 +125,7 @@ impl ChartApp {
             stop_loss_copied_price: None,
             initial_setup_open: true,
             initial_source: "binance".to_string(),
-            initial_symbol: std::env::var("LEGACY_UI_SYMBOL")
+            initial_symbol: std::env::var("UI_SYMBOL")
                 .unwrap_or_else(|_| "BTCUSDT".to_string()),
             initial_timeframe: "1m".to_string(),
         }
@@ -616,7 +616,7 @@ impl ChartApp {
         let entries = logger.snapshot();
         let mut clear = false;
         egui::Window::new("Estado y logs")
-            .id(egui::Id::unique("legacy-ui-app-logs"))
+            .id(egui::Id::unique("ui-app-logs"))
             .open(&mut self.logs_open)
             .default_size([820.0, 420.0])
             .resizable(true)
@@ -669,7 +669,7 @@ impl ChartApp {
         }
 
         let response =
-            egui::Modal::new(egui::Id::unique("legacy-ui-strategy-dialog")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("ui-strategy-dialog")).show(ctx, |ui| {
                 ui.set_min_width(380.0);
                 ui.heading(RichText::new("Strategy").color(TEXT));
                 ui.add_space(8.0);
@@ -717,7 +717,7 @@ impl ChartApp {
         }
 
         let mut selected_market = None;
-        egui::Modal::new(egui::Id::unique("legacy-ui-initial-market-dialog")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("ui-initial-market-dialog")).show(ctx, |ui| {
             ui.set_min_width(340.0);
             ui.heading(RichText::new("Selecciona el mercado").color(TEXT));
             ui.label(
@@ -817,7 +817,7 @@ impl ChartApp {
         let previous_copied_price = self.stop_loss_copied_price.clone();
 
         let response =
-            egui::Modal::new(egui::Id::unique("legacy-ui-stop-loss-dialog")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("ui-stop-loss-dialog")).show(ctx, |ui| {
                 ui.set_min_width(340.0);
                 ui.heading(RichText::new("Calculadora de Stop Loss").color(TEXT));
                 ui.add_space(8.0);
