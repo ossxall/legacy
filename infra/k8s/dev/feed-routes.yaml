@@ -1,0 +1,23 @@
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: feed-api
+spec:
+  entryPoints:
+    - web
+  routes:
+    - kind: Rule
+      match: PathPrefix(`/live/feed`) && Query(`source`, `binance`) && Query(`symbol`, `BTCUSDT`)
+      services:
+        - name: feed-binance-btcusdt
+          port: 8788
+    - kind: Rule
+      match: PathPrefix(`/live/feed`) && Query(`source`, `binance`) && Query(`symbol`, `ADAUSDT`)
+      services:
+        - name: feed-binance-adausdt
+          port: 8788
+    - kind: Rule
+      match: PathPrefix(`/live/feed`) && Query(`source`, `twelvedata`) && Query(`symbol`, `EUR/USD`)
+      services:
+        - name: feed-twelvedata-eurusd
+          port: 8788

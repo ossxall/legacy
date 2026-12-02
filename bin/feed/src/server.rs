@@ -126,7 +126,7 @@ async fn history_handler(
     Query(query): Query<HistoryQuery>,
 ) -> Result<Json<Value>, ApiError> {
     validate_symbol(&query.symbol, &state.config.symbol).map_err(ApiError::not_found)?;
-    validate_source(query.source.as_deref()).map_err(ApiError::not_found)?;
+    validate_source(query.source.as_deref(), &state.config.source).map_err(ApiError::not_found)?;
     let timeframe = validate_timeframe(&query.timeframe).map_err(ApiError::bad_request)?;
     let limit = validate_limit(query.limit.as_deref()).map_err(ApiError::bad_request)?;
     let candles = load_history(
@@ -153,7 +153,7 @@ async fn websocket_handler(
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     validate_symbol(&query.symbol, &state.config.symbol).map_err(ApiError::not_found)?;
-    validate_source(query.source.as_deref()).map_err(ApiError::not_found)?;
+    validate_source(query.source.as_deref(), &state.config.source).map_err(ApiError::not_found)?;
     let timeframe = validate_timeframe(&query.timeframe)
         .map_err(ApiError::bad_request)?
         .to_string();

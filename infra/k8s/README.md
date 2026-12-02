@@ -1,9 +1,56 @@
 # Kubernetes
 
-Todos los recursos se despliegan en el namespace `default`. `base/` contiene
-la configuración común del servicio. `dev/` despliega un Pod por cada
-combinación `source-symbol`; `prod/` solo prepara la configuración común, sin
-desplegar workloads todavía.
+Los servicios de feed y sus rutas se despliegan en el namespace `default`.
+`base/` contiene la configuración común del servicio. `dev/` despliega un Pod
+por cada combinación `source-symbol`; `prod/` solo prepara la configuración
+común, sin desplegar workloads todavía.
+
+## Traefik y URL común
+
+`dev/feed-routes.yaml` enruta las peticiones HTTP y WebSocket a cada feed
+según los parámetros `source` y `symbol`, conservando las rutas actuales de la
+API. La UI puede usar una única dirección base mediante `UI_FEED_URL`.
+
+K3s incluye Traefik por defecto. En DOKS y Minikube, instala Traefik con Helm
+antes de aplicar los manifiestos:
+
+```bash
+helm repo add traefik https://traefik.github.io/charts
+helm repo update
+helm upgrade --install traefik traefik/traefik \
+  --namespace traefik --create-namespace \
+  --values infra/k8s/traefik/values.yaml
+```
+
+Comprueba que Traefik y su CRD estén disponibles:
+
+```bash
+kubectl get crd ingressroutes.traefik.io
+kubectl get pods,services -n traefik
+```
+
+En K3s, consulta el servicio incluido (no instales una segunda instancia):
+
+```bash
+kubectl get svc -n kube-system traefik
+```
+
+En Minikube, puede ser necesario ejecutar `minikube tunnel` para asignar una IP
+externa. DOKS crea un Load Balancer para el Service `LoadBalancer` de Traefik.
+
+Configura `UI_FEED_URL` con la IP o el dominio de ese punto de entrada, por
+ejemplo `http://<IP-EXTERNA>`:
+
+```bash
+UI_FEED_URL=http://<IP-EXTERNA> cargo run --manifest-path bin/ui/Cargo.toml
+```
+
+Para producción, configura TLS y usa una URL `https://`. La ruta externa
+requiere que `source` y `symbol` coincidan con un feed desplegado. El
+`IngressRoute` se instala con el overlay `dev`; replica `dev/feed-routes.yaml`
+en el overlay de producción cuando este incluya sus Deployments y Services.
+El Deployment `feed-binance-adausdt` está configurado con `replicas: 0`, por lo
+que su ruta responderá cuando se escale a al menos una réplica.
 
 ## Desarrollo
 
@@ -45,7 +92,7 @@ necesitas persistencia.
 Para comprobar los recursos:
 
 ```bash
-kubectl get deployments,services -n default
+kubectl get deployments,services,ingressroutes -n default
 kubectl kustomize infra/k8s/dev
 ```
 

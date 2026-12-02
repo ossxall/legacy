@@ -49,15 +49,18 @@ const CHARTS_ON_FIRST_PAGE: usize = 2;
 const MAIN_TO_SQUEEZE_HEIGHT_RATIO: f32 = 2.0;
 const MAX_CHART_PAGES: usize = 3;
 const MAX_CHARTS: usize = 8;
-const SOURCE_OPTIONS: [(&str, &str); 1] = [("Binance", "binance")];
+const SOURCE_OPTIONS: [(&str, &str); 2] = [("Binance", "binance"), ("Twelve Data", "twelvedata")];
 const BINANCE_SYMBOLS: [&str; 4] = ["BTCUSDT", "ETHUSDT", "ADAUSDT", "SOLUSDT"];
+const TWELVEDATA_SYMBOLS: [&str; 1] = ["EUR/USD"];
 const TIMEFRAME_OPTIONS: [&str; 14] = [
     "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w",
 ];
 
 fn symbols_for_source(source: &str) -> &'static [&'static str] {
-    let _ = source;
-    &BINANCE_SYMBOLS
+    match source {
+        "twelvedata" => &TWELVEDATA_SYMBOLS,
+        _ => &BINANCE_SYMBOLS,
+    }
 }
 
 fn source_label(source: &str) -> &str {
@@ -1445,6 +1448,12 @@ mod tests {
             ["BTCUSDT", "ETHUSDT", "ADAUSDT", "SOLUSDT"]
         );
         assert_eq!(source_label("binance"), "Binance");
+    }
+
+    #[test]
+    fn symbol_choices_match_the_twelve_data_feed() {
+        assert_eq!(symbols_for_source("twelvedata"), ["EUR/USD"]);
+        assert_eq!(source_label("twelvedata"), "Twelve Data");
     }
 
     #[test]

@@ -17,15 +17,15 @@ pub fn validate_symbol(requested: &str, configured: &str) -> Result<(), String> 
     Ok(())
 }
 
-pub fn validate_source(requested: Option<&str>) -> Result<(), String> {
+pub fn validate_source(requested: Option<&str>, configured: &str) -> Result<(), String> {
     if requested
         .unwrap_or("binance")
         .trim()
-        .eq_ignore_ascii_case("binance")
+        .eq_ignore_ascii_case(configured)
     {
         Ok(())
     } else {
-        Err("this feed currently supports source=binance only".to_string())
+        Err(format!("this feed serves source={configured}"))
     }
 }
 
@@ -106,9 +106,11 @@ mod tests {
     fn validates_process_symbol_and_limits() {
         assert!(validate_symbol("btcusdt", "BTCUSDT").is_ok());
         assert!(validate_symbol("ETHUSDT", "BTCUSDT").is_err());
-        assert!(validate_source(None).is_ok());
-        assert!(validate_source(Some("binance")).is_ok());
-        assert!(validate_source(Some("other")).is_err());
+        assert!(validate_source(None, "binance").is_ok());
+        assert!(validate_source(Some("binance"), "binance").is_ok());
+        assert!(validate_source(Some("TWELVEDATA"), "twelvedata").is_ok());
+        assert!(validate_source(None, "twelvedata").is_err());
+        assert!(validate_source(Some("other"), "binance").is_err());
         assert_eq!(validate_limit(None).unwrap(), DEFAULT_HISTORY_LIMIT);
         assert_eq!(validate_limit(Some("1500")).unwrap(), 1500);
         assert!(validate_limit(Some("0")).is_err());

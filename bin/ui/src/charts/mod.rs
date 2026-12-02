@@ -20,7 +20,14 @@ pub use indicator_worker::{IndicatorWorkerConfig, spawn_indicator_worker};
 pub struct MainIndicatorData {
     pub ema_55: Arc<[[f64; 2]]>,
     pub ema_200: Arc<[[f64; 2]]>,
+    pub rsi: Arc<[RsiPoint]>,
     pub wave: WaveIndicatorData,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RsiPoint {
+    pub timestamp_ms: u64,
+    pub value: f64,
 }
 
 #[derive(Clone, Debug, Default)]

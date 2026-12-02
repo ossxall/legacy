@@ -21,6 +21,8 @@ const WAVE_FAST: Color32 = Color32::from_rgb(0, 255, 255);
 const WAVE_BUY: Color32 = Color32::from_rgb(0, 255, 0);
 const WAVE_SELL: Color32 = Color32::from_rgb(255, 0, 0);
 const VOLUME_BAR: Color32 = Color32::from_gray(128);
+const RSI_OVERSOLD_COLOR: Color32 = Color32::from_rgb(147, 112, 219);
+const RSI_OVERBOUGHT_COLOR: Color32 = Color32::from_rgb(255, 215, 0);
 const VOLUME_HEIGHT_FRACTION: f32 = 0.18 * 0.92;
 
 struct VolumeBar {
@@ -130,6 +132,16 @@ pub fn show(
             ui.label(
                 egui::RichText::new("EMA 3 + AO 5/34")
                     .color(WAVE_FAST)
+                    .small(),
+            );
+            ui.label(
+                egui::RichText::new(format!("RSI < {}", indicators::RSI_OVERSOLD))
+                    .color(RSI_OVERSOLD_COLOR)
+                    .small(),
+            );
+            ui.label(
+                egui::RichText::new(format!("RSI > {}", indicators::RSI_OVERBOUGHT))
+                    .color(RSI_OVERBOUGHT_COLOR)
                     .small(),
             );
             if let Some(bar) = live_bar {
@@ -261,11 +273,22 @@ pub fn show(
         for (index, bar) in visible_bars.iter().enumerate() {
             let candle = bar.candle;
             let x = candle.timestamp_ms as f64 / 1_000.0;
-            let body_color = if candle.is_bullish() {
-                Color32::BLACK
-            } else {
-                Color32::WHITE
-            };
+            let rsi_color = main_indicators
+                .and_then(|data| {
+                    data.rsi
+                        .binary_search_by_key(&candle.timestamp_ms, |point| point.timestamp_ms)
+                        .ok()
+                        .map(|index| data.rsi[index].value)
+                })
+                .and_then(rsi_candle_color);
+            let body_color = rsi_color.unwrap_or_else(|| {
+                if candle.is_bullish() {
+                    Color32::BLACK
+                } else {
+                    Color32::WHITE
+                }
+            });
+            let candle_edge_color = rsi_color.unwrap_or(LIME);
             let body_low = candle.open.min(candle.close);
             let body_high = candle.open.max(candle.close);
             let body_height = (body_high - body_low).max(candle.open.abs() * 0.000002);
@@ -277,7 +300,7 @@ pub fn show(
                     format!("wick-{chart_id}-{index}"),
                     PlotPoints::from(vec![[x, candle.low], [x, candle.high]]),
                 )
-                .color(LIME)
+                .color(candle_edge_color)
                 .width(1.2)
                 .allow_hover(false),
             );
@@ -293,7 +316,7 @@ pub fn show(
                     ],
                 )
                 .fill_color(body_color)
-                .stroke(Stroke::new(1.0, LIME))
+                .stroke(Stroke::new(1.0, candle_edge_color))
                 .allow_hover(false),
             );
         }
@@ -590,6 +613,16 @@ fn format_live_price(price: f64) -> String {
     format!("{price:.10}")
 }
 
+fn rsi_candle_color(rsi: f64) -> Option<Color32> {
+    if rsi < indicators::RSI_OVERSOLD {
+        Some(RSI_OVERSOLD_COLOR)
+    } else if rsi > indicators::RSI_OVERBOUGHT {
+        Some(RSI_OVERBOUGHT_COLOR)
+    } else {
+        None
+    }
+}
+
 fn format_price(price: f64) -> String {
     format!("{price:.2}")
 }
@@ -668,7 +701,10 @@ fn reverse_axis_zoom_drag(
 
 #[cfg(test)]
 mod tests {
-    use super::{format_live_price, format_price, inverted_axis_zoom_factor};
+    use super::{
+        RSI_OVERBOUGHT_COLOR, RSI_OVERSOLD_COLOR, format_live_price, format_price,
+        inverted_axis_zoom_factor, rsi_candle_color,
+    };
 
     #[test]
     fn live_price_format_keeps_trailing_and_leading_zeroes() {
@@ -690,5 +726,13 @@ mod tests {
     fn axis_drag_zoom_direction_is_inverted() {
         assert!(inverted_axis_zoom_factor(10.0) < 1.0);
         assert!(inverted_axis_zoom_factor(-10.0) > 1.0);
+    }
+
+    #[test]
+    fn rsi_candle_colors_only_values_strictly_outside_thresholds() {
+        assert_eq!(rsi_candle_color(32.9), Some(RSI_OVERSOLD_COLOR));
+        assert_eq!(rsi_candle_color(33.0), None);
+        assert_eq!(rsi_candle_color(67.0), None);
+        assert_eq!(rsi_candle_color(67.1), Some(RSI_OVERBOUGHT_COLOR));
     }
 }
