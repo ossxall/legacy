@@ -68,15 +68,9 @@ variables de entorno.
 
 ## Kubernetes
 
-Los ejemplos `infra/k8s/dev/feed-binance-btcusdt.yaml`,
-`infra/k8s/prod/feed-binance-btcusdt.yaml` y
-`infra/k8s/prod/feed-binance-adausdt.yaml` crean deployments y Services
-independientes que usan la misma imagen `microstructure/feed`. Para servir otro
-par, crea otro Deployment/Service con su propio `FEED_SOURCE` y `FEED_SYMBOL`.
-Los Services son `ClusterIP`; otras cargas del clúster los consumen por DNS y
-pueden usar HTTP o WebSocket en el puerto `8788`.
-
-Los manifiestos de ejemplo usan `emptyDir` en `/data`: cada Pod mantiene su
-SQLite aislada, y un Pod nuevo repuebla el historial desde `FEED_START_DATE`.
-Configura un PVC por deployment si necesitas conservar el historial local a
-través de recreaciones de Pods.
+Los manifiestos Kustomize están en `infra/k8s/`: `dev/` crea instancias
+independientes para `binance/BTCUSDT` y `binance/ADAUSDT`, cada una con su
+Deployment y Service. Todos los recursos usan el namespace `default`.
+`base/` guarda la configuración común; `prod/` no despliega workloads todavía. Consulta
+[`infra/k8s/README.md`](../../infra/k8s/README.md) para construir la imagen y
+aplicar el overlay.

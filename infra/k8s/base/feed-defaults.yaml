@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: feed-defaults
+data:
+  FEED_DB_PATH: /data/feed.db
+  FEED_LOG_LEVEL: info
+  FEED_STATUS_HOST: 0.0.0.0
+  FEED_STATUS_PORT: "8788"
