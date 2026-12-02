@@ -1,0 +1,730 @@
+#!/usr/bin/env python3
+"""Actualiza en SQLite rankings de símbolos de Binance USDⓈ-M y CoinGecko."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import json
+import logging
+import math
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import time
+from typing import Protocol
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+
+BINANCE_EXCHANGE_INFO_URL = "https://fapi.binance.com/fapi/v1/exchangeInfo"
+COINGECKO_API_ROOTS = {
+    "demo": "https://api.coingecko.com/api/v3",
+    "pro": "https://pro-api.coingecko.com/api/v3",
+}
+COINGECKO_API_KEY_HEADERS = {
+    "demo": "x-cg-demo-api-key",
+    "pro": "x-cg-pro-api-key",
+}
+COINS_PER_PAGE = 250
+MAX_PAGES = 1_000
+MAX_RETRIES = 5
+DEFAULT_TOP_N = 1_000
+DEFAULT_REFRESH_INTERVAL_SECONDS = 7 * 24 * 60 * 60
+DEFAULT_RETRY_INTERVAL_SECONDS = 5 * 60
+DEFAULT_REQUEST_DELAY_SECONDS = 2.1
+
+logger = logging.getLogger("symbols")
+
+
+@dataclass(frozen=True)
+class SymbolRecord:
+    rank: int
+    symbol: str
+    market_cap: float
+    provider_id: str
+
+
+@dataclass(frozen=True)
+class Settings:
+    top_n: int
+    refresh_interval_seconds: float
+    retry_interval_seconds: float
+    request_delay_seconds: float
+    database_path: Path
+    sources: tuple[str, ...]
+    coingecko_api_key: str
+    coingecko_plan: str
+    vs_currency: str
+
+
+class MarketDataClient(Protocol):
+    def get_binance_exchange_info(self) -> object: ...
+
+    def get_coingecko_markets_page(self, page: int, vs_currency: str) -> object: ...
+
+
+def load_dotenv() -> None:
+    """Carga el .env local o el de la raíz, sin reemplazar el entorno."""
+    script_dir = Path(__file__).resolve().parent
+    for env_path in (script_dir / ".env", script_dir.parents[1] / ".env"):
+        if not env_path.is_file():
+            continue
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].lstrip()
+            name, separator, value = line.partition("=")
+            name = name.strip()
+            if not separator or not name:
+                continue
+            value = value.strip()
+            if value.startswith(("\"", "'")):
+                quote = value[0]
+                closing_quote = value.find(quote, 1)
+                value = value[1:closing_quote] if closing_quote > 0 else value[1:]
+            else:
+                value = value.split("#", 1)[0].strip()
+            if value:
+                os.environ.setdefault(name, value)
+
+
+def parse_sources(value: str) -> tuple[str, ...]:
+    sources = tuple(
+        dict.fromkeys(part.strip().lower() for part in value.split(",") if part.strip())
+    )
+    invalid = sorted(set(sources) - {"binance", "coingecko"})
+    if invalid:
+        raise argparse.ArgumentTypeError(
+            f"fuente(s) no válida(s): {', '.join(invalid)}; usa binance y/o coingecko"
+        )
+    if not sources:
+        raise argparse.ArgumentTypeError("debes indicar al menos una fuente")
+    return sources
+
+
+def positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("debe ser un entero") from error
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("debe ser al menos 1")
+    return parsed
+
+
+def positive_float(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("debe ser un número") from error
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError("debe ser un número mayor que 0")
+    return parsed
+
+
+def nonnegative_float(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("debe ser un número") from error
+    if not math.isfinite(parsed) or parsed < 0:
+        raise argparse.ArgumentTypeError("debe ser un número mayor o igual a 0")
+    return parsed
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    default_db = Path(__file__).resolve().parent / "data" / "symbols.db"
+    parser = argparse.ArgumentParser(
+        description=(
+            "Actualiza rankings por capitalización de mercado de CoinGecko y "
+            "Binance Futures USDⓈ-M en SQLite."
+        )
+    )
+    parser.add_argument(
+        "--top",
+        type=positive_int,
+        default=os.getenv("SYMBOLS_TOP_N", str(DEFAULT_TOP_N)),
+        help=f"cantidad máxima por fuente (default: {DEFAULT_TOP_N})",
+    )
+    parser.add_argument(
+        "--interval",
+        type=positive_float,
+        default=os.getenv(
+            "SYMBOLS_REFRESH_INTERVAL_SECONDS",
+            str(DEFAULT_REFRESH_INTERVAL_SECONDS),
+        ),
+        help="segundos entre actualizaciones exitosas (default: una semana)",
+    )
+    parser.add_argument(
+        "--retry-interval",
+        type=positive_float,
+        default=os.getenv(
+            "SYMBOLS_RETRY_INTERVAL_SECONDS",
+            str(DEFAULT_RETRY_INTERVAL_SECONDS),
+        ),
+        help="segundos para reintentar una actualización fallida (default: 300)",
+    )
+    parser.add_argument(
+        "--request-delay",
+        type=nonnegative_float,
+        default=os.getenv(
+            "COINGECKO_REQUEST_DELAY_SECONDS",
+            str(DEFAULT_REQUEST_DELAY_SECONDS),
+        ),
+        help="pausa mínima entre peticiones a CoinGecko (default: 2.1 segundos)",
+    )
+    parser.add_argument(
+        "--db",
+        type=Path,
+        default=os.getenv("SYMBOLS_DB_PATH", str(default_db)),
+        help=f"ruta de SQLite (default: {default_db})",
+    )
+    parser.add_argument(
+        "--sources",
+        type=parse_sources,
+        default=os.getenv("SYMBOLS_SOURCES", "binance,coingecko"),
+        help="fuentes separadas por coma (default: binance,coingecko)",
+    )
+    parser.add_argument(
+        "--coingecko-plan",
+        choices=tuple(COINGECKO_API_ROOTS),
+        default=os.getenv("COINGECKO_API_PLAN", "demo").lower(),
+        help="plan de CoinGecko (default: demo)",
+    )
+    parser.add_argument(
+        "--currency",
+        default=os.getenv("COINGECKO_VS_CURRENCY", "usd"),
+        help="moneda usada para el ranking de CoinGecko (default: usd)",
+    )
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="actualizar una vez y salir, sin iniciar el ciclo periódico",
+    )
+    parser.add_argument(
+        "--list",
+        metavar="SOURCE",
+        choices=("binance", "coingecko"),
+        help="imprimir los símbolos guardados para la fuente y salir",
+    )
+    args = parser.parse_args(argv)
+    if args.coingecko_plan not in COINGECKO_API_ROOTS:
+        parser.error("--coingecko-plan debe ser demo o pro")
+    if not args.currency.strip():
+        parser.error("--currency no puede estar vacío")
+    args.currency = args.currency.strip().lower()
+    return args
+
+
+def retry_after_seconds(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        try:
+            retry_at = parsedate_to_datetime(value)
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=timezone.utc)
+            return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+
+class RateLimiter:
+    """Mantiene un intervalo mínimo entre peticiones HTTP consecutivas."""
+
+    def __init__(self, minimum_delay_seconds: float) -> None:
+        self.minimum_delay_seconds = minimum_delay_seconds
+        self.last_request_at: float | None = None
+
+    def wait(self) -> None:
+        now = time.monotonic()
+        if self.last_request_at is not None:
+            delay = self.minimum_delay_seconds - (now - self.last_request_at)
+            if delay > 0:
+                time.sleep(delay)
+        self.last_request_at = time.monotonic()
+
+
+class ApiClient:
+    def __init__(
+        self,
+        api_key: str,
+        plan: str,
+        request_delay_seconds: float,
+    ) -> None:
+        self.api_key = api_key
+        self.plan = plan
+        self.rate_limiter = RateLimiter(request_delay_seconds)
+
+    def _get_json(self, url: str, headers: dict[str, str] | None = None) -> object:
+        request_headers = {"User-Agent": "legacy-symbols-service/1.0"}
+        if headers:
+            request_headers.update(headers)
+        request = Request(url, headers=request_headers)
+
+        for attempt in range(MAX_RETRIES):
+            self.rate_limiter.wait()
+            try:
+                with urlopen(request, timeout=30) as response:
+                    return json.loads(response.read().decode("utf-8"))
+            except HTTPError as error:
+                body = error.read().decode("utf-8", errors="replace")
+                if error.code in (418, 429, 500, 502, 503, 504) and attempt < MAX_RETRIES - 1:
+                    headers = error.headers or {}
+                    wait = retry_after_seconds(headers.get("Retry-After"))
+                    if wait is None:
+                        wait = min(60.0, 2.0**attempt)
+                    logger.warning(
+                        "HTTP %s; reintento %d/%d en %.1f s",
+                        error.code,
+                        attempt + 1,
+                        MAX_RETRIES - 1,
+                        wait,
+                    )
+                    time.sleep(wait)
+                    continue
+                detail = body
+                try:
+                    payload = json.loads(body)
+                    status = payload.get("status", {}) if isinstance(payload, dict) else {}
+                    detail = status.get("error_message", body)
+                except json.JSONDecodeError:
+                    pass
+                raise RuntimeError(f"respuesta HTTP {error.code}: {detail}") from None
+            except (TimeoutError, URLError, OSError) as error:
+                if attempt < MAX_RETRIES - 1:
+                    wait = min(60.0, 2.0**attempt)
+                    logger.warning(
+                        "Error de conexión (%s); reintento %d/%d en %.1f s",
+                        error,
+                        attempt + 1,
+                        MAX_RETRIES - 1,
+                        wait,
+                    )
+                    time.sleep(wait)
+                    continue
+                raise RuntimeError(f"error de conexión: {error}") from None
+            except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                raise RuntimeError(f"respuesta JSON inválida: {error}") from None
+
+        raise RuntimeError("se agotaron los reintentos de la API")
+
+    def get_binance_exchange_info(self) -> object:
+        return self._get_json(BINANCE_EXCHANGE_INFO_URL)
+
+    def get_coingecko_markets_page(self, page: int, vs_currency: str) -> object:
+        params = urlencode(
+            {
+                "vs_currency": vs_currency,
+                "order": "market_cap_desc",
+                "per_page": COINS_PER_PAGE,
+                "page": page,
+                "sparkline": "false",
+            }
+        )
+        api_key_header = COINGECKO_API_KEY_HEADERS[self.plan]
+        return self._get_json(
+            f"{COINGECKO_API_ROOTS[self.plan]}/coins/markets?{params}",
+            {api_key_header: self.api_key},
+        )
+
+
+def finite_market_cap(coin: dict[str, object]) -> float | None:
+    value = coin.get("market_cap")
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        return None
+    return float(value)
+
+
+def get_binance_contracts_by_base(
+    client: MarketDataClient,
+) -> dict[str, list[dict[str, str]]]:
+    response = client.get_binance_exchange_info()
+    if not isinstance(response, dict) or not isinstance(response.get("symbols"), list):
+        raise RuntimeError("respuesta inesperada de Binance Futures USDⓈ-M")
+
+    contracts_by_base: dict[str, list[dict[str, str]]] = {}
+    for contract in response["symbols"]:
+        if not isinstance(contract, dict):
+            continue
+        if (
+            contract.get("status") != "TRADING"
+            or contract.get("contractType") != "PERPETUAL"
+        ):
+            continue
+        symbol = contract.get("symbol")
+        base_asset = contract.get("baseAsset")
+        if (
+            not isinstance(symbol, str)
+            or not symbol
+            or not isinstance(base_asset, str)
+            or not base_asset
+        ):
+            continue
+
+        normalized_base = base_asset.upper()
+        aliases = [normalized_base]
+        for multiplier in ("1000000", "1000"):
+            if normalized_base.startswith(multiplier) and len(normalized_base) > len(multiplier):
+                aliases.append(normalized_base[len(multiplier) :])
+                break
+        item = {"symbol": symbol, "base_asset": base_asset}
+        for alias in aliases:
+            contracts_by_base.setdefault(alias, []).append(item)
+    return contracts_by_base
+
+
+def collect_ranked_symbols(
+    top_n: int,
+    sources: tuple[str, ...],
+    vs_currency: str,
+    client: MarketDataClient,
+) -> dict[str, list[SymbolRecord]]:
+    """Recorre CoinGecko por capitalización y adapta el ranking a cada fuente."""
+    results: dict[str, list[SymbolRecord]] = {source: [] for source in sources}
+    seen_coin_ids: set[str] = set()
+    matched_bases: set[str] = set()
+    seen_binance_symbols: set[str] = set()
+    contracts_by_base = (
+        get_binance_contracts_by_base(client) if "binance" in sources else {}
+    )
+    target_counts = {source: top_n for source in sources}
+    if "binance" in target_counts:
+        active_contract_count = len(
+            {
+                contract["symbol"]
+                for contracts in contracts_by_base.values()
+                for contract in contracts
+            }
+        )
+        target_counts["binance"] = min(top_n, active_contract_count)
+
+    for page in range(1, MAX_PAGES + 1):
+        needs_more = any(
+            len(results[source]) < target for source, target in target_counts.items()
+        )
+        if not needs_more:
+            break
+        response = client.get_coingecko_markets_page(page, vs_currency)
+        if not isinstance(response, list):
+            raise RuntimeError(f"respuesta inesperada de CoinGecko en la página {page}")
+        if not response:
+            break
+
+        for coin in response:
+            if not isinstance(coin, dict):
+                continue
+            coin_id = coin.get("id")
+            symbol = coin.get("symbol")
+            market_cap = finite_market_cap(coin)
+            if (
+                not isinstance(coin_id, str)
+                or not coin_id
+                or not isinstance(symbol, str)
+                or not symbol
+                or market_cap is None
+                or coin_id in seen_coin_ids
+            ):
+                continue
+            seen_coin_ids.add(coin_id)
+
+            if "coingecko" in results and len(results["coingecko"]) < top_n:
+                results["coingecko"].append(
+                    SymbolRecord(
+                        rank=len(results["coingecko"]) + 1,
+                        symbol=symbol,
+                        market_cap=market_cap,
+                        provider_id=coin_id,
+                    )
+                )
+
+            if "binance" not in results or len(results["binance"]) >= top_n:
+                continue
+            normalized_base = symbol.upper()
+            if normalized_base in matched_bases:
+                continue
+            contracts = contracts_by_base.get(normalized_base, [])
+            if not contracts:
+                continue
+            matched_bases.add(normalized_base)
+            for contract in contracts:
+                contract_symbol = contract["symbol"]
+                if contract_symbol in seen_binance_symbols:
+                    continue
+                seen_binance_symbols.add(contract_symbol)
+                results["binance"].append(
+                    SymbolRecord(
+                        rank=len(results["binance"]) + 1,
+                        symbol=contract_symbol,
+                        market_cap=market_cap,
+                        provider_id=coin_id,
+                    )
+                )
+                if len(results["binance"]) >= top_n:
+                    break
+
+        if all(
+            len(results[source]) >= target
+            for source, target in target_counts.items()
+        ):
+            break
+        if len(response) < COINS_PER_PAGE:
+            break
+    else:
+        logger.warning("Se alcanzó el límite de páginas de CoinGecko (%d)", MAX_PAGES)
+
+    for source, records in results.items():
+        if not records:
+            raise RuntimeError(f"no se encontraron símbolos para la fuente {source}")
+        if len(records) < top_n:
+            logger.warning(
+                "%s: solicitados %d símbolos; solo hay %d disponibles",
+                source,
+                top_n,
+                len(records),
+            )
+    return results
+
+
+class SymbolStore:
+    """Almacén SQLite con claves y reemplazos independientes por fuente."""
+
+    def __init__(self, database_path: Path) -> None:
+        self.database_path = database_path
+        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self.database_path, timeout=30) as connection:
+            connection.execute("PRAGMA journal_mode = WAL")
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS symbols (
+                    source TEXT NOT NULL,
+                    rank INTEGER NOT NULL,
+                    symbol TEXT NOT NULL,
+                    market_cap REAL NOT NULL,
+                    provider_id TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (source, rank)
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS symbols_source_symbol
+                ON symbols (source, symbol)
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS source_updates (
+                    source TEXT PRIMARY KEY,
+                    requested_top_n INTEGER NOT NULL,
+                    symbol_count INTEGER NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+
+    def replace_source(
+        self,
+        source: str,
+        records: list[SymbolRecord],
+        requested_top_n: int,
+    ) -> None:
+        if source not in ("binance", "coingecko"):
+            raise ValueError(f"fuente no válida: {source}")
+        if not records:
+            raise ValueError("no se reemplaza una fuente con un resultado vacío")
+        updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        rows = [
+            (
+                source,
+                record.rank,
+                record.symbol,
+                record.market_cap,
+                record.provider_id,
+                updated_at,
+            )
+            for record in records
+        ]
+        with sqlite3.connect(self.database_path, timeout=30) as connection:
+            connection.execute("DELETE FROM symbols WHERE source = ?", (source,))
+            connection.executemany(
+                """
+                INSERT INTO symbols
+                    (source, rank, symbol, market_cap, provider_id, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            connection.execute(
+                """
+                INSERT INTO source_updates
+                    (source, requested_top_n, symbol_count, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(source) DO UPDATE SET
+                    requested_top_n = excluded.requested_top_n,
+                    symbol_count = excluded.symbol_count,
+                    updated_at = excluded.updated_at
+                """,
+                (source, requested_top_n, len(records), updated_at),
+            )
+
+    def get_symbols(self, source: str) -> list[str]:
+        with sqlite3.connect(self.database_path, timeout=30) as connection:
+            rows = connection.execute(
+                "SELECT symbol FROM symbols WHERE source = ? ORDER BY rank",
+                (source,),
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def get_snapshot(self, source: str) -> dict[str, object]:
+        with sqlite3.connect(self.database_path, timeout=30) as connection:
+            symbols = connection.execute(
+                "SELECT symbol FROM symbols WHERE source = ? ORDER BY rank",
+                (source,),
+            ).fetchall()
+            update = connection.execute(
+                """
+                SELECT requested_top_n, updated_at
+                FROM source_updates
+                WHERE source = ?
+                """,
+                (source,),
+            ).fetchone()
+        return {
+            "source": source,
+            "count": len(symbols),
+            "symbols": [row[0] for row in symbols],
+            "requested_top_n": update[0] if update else None,
+            "updated_at": update[1] if update else None,
+        }
+
+
+def create_settings(args: argparse.Namespace) -> Settings:
+    return Settings(
+        top_n=args.top,
+        refresh_interval_seconds=args.interval,
+        retry_interval_seconds=args.retry_interval,
+        request_delay_seconds=args.request_delay,
+        database_path=args.db.expanduser(),
+        sources=args.sources,
+        coingecko_api_key=os.getenv("COINGECKO_API_KEY", ""),
+        coingecko_plan=args.coingecko_plan,
+        vs_currency=args.currency,
+    )
+
+
+def refresh_sources(
+    settings: Settings,
+    sources: tuple[str, ...],
+    store: SymbolStore,
+) -> bool:
+    client = ApiClient(
+        api_key=settings.coingecko_api_key,
+        plan=settings.coingecko_plan,
+        request_delay_seconds=settings.request_delay_seconds,
+    )
+    try:
+        symbols_by_source = collect_ranked_symbols(
+            top_n=settings.top_n,
+            sources=sources,
+            vs_currency=settings.vs_currency,
+            client=client,
+        )
+    except (RuntimeError, ValueError, TypeError, KeyError) as error:
+        logger.error("Falló la consulta de %s: %s", ", ".join(sources), error)
+        return False
+
+    successful = True
+    for source, records in symbols_by_source.items():
+        try:
+            store.replace_source(source, records, settings.top_n)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            logger.error("No se pudo guardar %s en SQLite: %s", source, error)
+            successful = False
+            continue
+        logger.info("%s: guardados %d/%d símbolos", source, len(records), settings.top_n)
+    return successful
+
+
+def run_service(settings: Settings, once: bool = False) -> int:
+    if not settings.coingecko_api_key:
+        logger.error(
+            "Define COINGECKO_API_KEY: CoinGecko es necesario para obtener "
+            "la capitalización y también para ordenar los contratos de Binance."
+        )
+        return 2
+
+    try:
+        store = SymbolStore(settings.database_path)
+    except (OSError, sqlite3.Error) as error:
+        logger.error("No se pudo abrir SQLite (%s): %s", settings.database_path, error)
+        return 1
+
+    if once:
+        return 0 if refresh_sources(settings, settings.sources, store) else 1
+
+    next_due = {source: time.monotonic() for source in settings.sources}
+    while True:
+        due_sources = tuple(
+            source for source in settings.sources if next_due[source] <= time.monotonic()
+        )
+        if due_sources:
+            success = refresh_sources(settings, due_sources, store)
+            next_run = time.monotonic() + (
+                settings.refresh_interval_seconds
+                if success
+                else settings.retry_interval_seconds
+            )
+            for source in due_sources:
+                next_due[source] = next_run
+            if success:
+                logger.info(
+                    "Próxima actualización en %.0f segundos",
+                    settings.refresh_interval_seconds,
+                )
+        delay = max(0.1, min(next_due.values()) - time.monotonic())
+        try:
+            time.sleep(delay)
+        except KeyboardInterrupt:
+            logger.info("Servicio detenido")
+            return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    load_dotenv()
+    args = parse_args(argv)
+    logging.basicConfig(
+        level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(message)s",
+        stream=sys.stderr,
+    )
+
+    if args.list:
+        try:
+            symbols = SymbolStore(args.db.expanduser()).get_symbols(args.list)
+        except (OSError, sqlite3.Error) as error:
+            logger.error("No se pudo leer SQLite: %s", error)
+            return 1
+        print("\n".join(symbols))
+        return 0
+
+    return run_service(create_settings(args), once=args.once)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
