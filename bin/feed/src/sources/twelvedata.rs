@@ -13,18 +13,24 @@ use futures_util::{
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
 use std::{collections::VecDeque, time::Duration};
-use tokio::time::sleep;
+use tokio::{
+    sync::Mutex,
+    time::{Instant, sleep, sleep_until},
+};
 use tracing::warn;
 
 const TWELVE_DATA_URL: &str = "https://api.twelvedata.com/time_series";
 const TWELVE_DATA_INTERVAL: &str = "1min";
 const REST_PAGE_SIZE: usize = 5_000;
 const MAX_BACKOFF_SECS: u64 = 60;
+const MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(8);
+const POLL_LOOKBACK_MS: i64 = 30 * 60 * 1_000;
 
 pub struct TwelveDataSource {
     client: Client,
     api_key: String,
     poll_interval: Duration,
+    last_request_at: Mutex<Option<Instant>>,
 }
 
 impl TwelveDataSource {
@@ -47,6 +53,7 @@ impl TwelveDataSource {
             client,
             api_key: api_key.to_string(),
             poll_interval: Duration::from_secs(config.rest_repair_interval_secs),
+            last_request_at: Mutex::new(None),
         })
     }
 
@@ -62,6 +69,13 @@ impl TwelveDataSource {
         let output_size = REST_PAGE_SIZE.to_string();
         let mut backoff = 1_u64;
         loop {
+            let mut last_request_at = self.last_request_at.lock().await;
+            if let Some(last_request) = *last_request_at {
+                let next_request = last_request + MIN_REQUEST_INTERVAL;
+                if next_request > Instant::now() {
+                    sleep_until(next_request).await;
+                }
+            }
             let response = self
                 .client
                 .get(TWELVE_DATA_URL)
@@ -76,7 +90,10 @@ impl TwelveDataSource {
                     ("apikey", self.api_key.as_str()),
                 ])
                 .send()
-                .await
+                .await;
+            *last_request_at = Some(Instant::now());
+            drop(last_request_at);
+            let response = response
                 .map_err(|error| anyhow!("Twelve Data request failed: {}", error.without_url()))?;
 
             if response.status() == StatusCode::TOO_MANY_REQUESTS
@@ -101,6 +118,9 @@ impl TwelveDataSource {
             let status = response.status();
             if !status.is_success() {
                 let message = response.text().await.unwrap_or_default();
+                if status == StatusCode::BAD_REQUEST && is_no_data_message(&message) {
+                    return Ok(Vec::new());
+                }
                 bail!(
                     "Twelve Data REST returned HTTP {status}: {}",
                     message.chars().take(256).collect::<String>()
@@ -165,6 +185,10 @@ impl CandleSource for TwelveDataSource {
         "twelvedata"
     }
 
+    fn live_poll_covers_repairs(&self) -> bool {
+        true
+    }
+
     fn fetch_candles<'a>(
         &'a self,
         symbol: &'a str,
@@ -204,7 +228,7 @@ impl CandleSource for TwelveDataSource {
                         should_wait = true;
 
                         let end_ms = Utc::now().timestamp_millis();
-                        let start_ms = end_ms.saturating_sub(5 * SOURCE_INTERVAL_MS);
+                        let start_ms = polling_start_time(end_ms);
                         match source
                             .fetch_range(&symbol, start_ms, end_ms, "polling")
                             .await
@@ -237,6 +261,10 @@ impl CandleSource for TwelveDataSource {
     }
 }
 
+fn polling_start_time(end_ms: i64) -> i64 {
+    end_ms.saturating_sub(POLL_LOOKBACK_MS)
+}
+
 fn format_datetime(timestamp_ms: i64) -> Result<String> {
     let datetime = DateTime::<Utc>::from_timestamp_millis(timestamp_ms)
         .context("Twelve Data timestamp is outside the supported range")?;
@@ -249,6 +277,9 @@ fn parse_response(payload: Value, storage_source: &str) -> Result<Vec<Candle>> {
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or("unknown Twelve Data API error");
+        if is_no_data_message(message) {
+            return Ok(Vec::new());
+        }
         bail!("Twelve Data API error: {message}");
     }
 
@@ -260,6 +291,12 @@ fn parse_response(payload: Value, storage_source: &str) -> Result<Vec<Candle>> {
         .iter()
         .map(|value| parse_candle(value, storage_source))
         .collect()
+}
+
+fn is_no_data_message(message: &str) -> bool {
+    message
+        .to_ascii_lowercase()
+        .contains("no data is available")
 }
 
 fn parse_candle(value: &Value, storage_source: &str) -> Result<Candle> {
@@ -376,5 +413,21 @@ mod tests {
         )
         .unwrap();
         assert!(parse_candle(&invalid, "rest").is_err());
+    }
+
+    #[test]
+    fn treats_provider_no_data_windows_as_empty_results() {
+        let http_400_body = r#"{"code":400,"message":"No data is available on the specified dates. Try setting different start/end dates.","status":"error"}"#;
+        assert!(is_no_data_message(http_400_body));
+
+        let response: Value = serde_json::from_str(http_400_body).unwrap();
+
+        assert!(parse_response(response, "polling").unwrap().is_empty());
+    }
+
+    #[test]
+    fn polling_window_covers_delayed_provider_candles() {
+        let end_ms = 1_800_000_000_000_i64;
+        assert_eq!(end_ms - polling_start_time(end_ms), 30 * 60 * 1_000);
     }
 }

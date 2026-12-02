@@ -297,7 +297,14 @@ async fn status_response(state: AppState, concise: bool) -> Response {
     let latest_age_seconds = latest_time
         .map(|time| (chrono::Utc::now().timestamp_millis() - time).max(0) as f64 / 1000.0);
     let websocket_connected = runtime.websocket_status == "connected";
-    let health = if websocket_connected && latest.is_some() {
+    let healthy_candle_age_seconds = if state.config.source == "twelvedata" {
+        30.0 * 60.0 + state.config.rest_repair_interval_secs as f64
+    } else {
+        3.0 * 60.0
+    };
+    let latest_candle_is_fresh =
+        latest_age_seconds.is_some_and(|age| age <= healthy_candle_age_seconds);
+    let health = if websocket_connected && latest_candle_is_fresh {
         "healthy"
     } else {
         "degraded"

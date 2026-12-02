@@ -23,10 +23,15 @@ las velas fuente cerradas.
 
 El WebSocket del feed envía un mensaje `snapshot` al conectar y luego mensajes
 `candle` al recibir actualizaciones de la fuente. Binance usa su stream WebSocket;
-Twelve Data sondea su endpoint REST de series temporales. El JSON mantiene el
-contrato de `bin/feed` para que los consumidores puedan cambiar de fuente sin
-cambiar el formato. Twelve Data solo proporciona OHLCV en este endpoint; los
-campos de volumen cotizado, operaciones y volumen taker se almacenan como cero.
+Twelve Data sondea su endpoint REST de series temporales cada
+`FEED_REST_REPAIR_INTERVAL`, consultando una ventana móvil de 30 minutos para
+tolerar retrasos del proveedor. Las respuestas “no data” se tratan como una
+ventana vacía, no como una desconexión. Twelve Data limita sus solicitudes a una
+cada 8 segundos y el sondeo continuo también cubre la reparación reciente para
+evitar solicitudes REST duplicadas. El JSON mantiene el contrato de `bin/feed`
+para que los consumidores puedan cambiar de fuente sin cambiar el formato.
+Twelve Data solo proporciona OHLCV en este endpoint; los campos de volumen
+cotizado, operaciones y volumen taker se almacenan como cero.
 
 ## Configuración
 
@@ -50,9 +55,9 @@ campos de volumen cotizado, operaciones y volumen taker se almacenan como cero.
 
 El collector, la persistencia, el historial y el resampling trabajan solo con
 el contrato `CandleSource` y el modelo normalizado `Candle`; no dependen de
-Binance. Cada adaptador dentro de `src/sources/` interpreta el formato de su
-proveedor y pasa los valores por `normalization::normalize_candle` antes de
-entregarlos al collector. Actualmente solo está implementado `binance`.
+ningún proveedor. Cada adaptador dentro de `src/sources/` interpreta el formato
+de su proveedor y pasa los valores por `normalization::normalize_candle` antes
+de entregarlos al collector.
 
 ## Ejecución local
 

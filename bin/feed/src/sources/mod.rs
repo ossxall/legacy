@@ -11,6 +11,13 @@ pub mod twelvedata;
 pub trait CandleSource: Send + Sync {
     fn name(&self) -> &'static str;
 
+    /// Whether the live stream already repairs recent history. REST-backed
+    /// pollers should set this to avoid a second repair loop against the same
+    /// provider endpoint.
+    fn live_poll_covers_repairs(&self) -> bool {
+        false
+    }
+
     /// Fetch all normalized 1m candles in the inclusive time range, ordered by
     /// open time. Provider pagination and wire-format parsing stay in the
     /// adapter.

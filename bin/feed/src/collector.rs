@@ -45,6 +45,7 @@ pub async fn run_rest_repair(
         } else {
             now_ms.saturating_sub(10 * SOURCE_INTERVAL_MS)
         };
+        let was_initial = is_initial;
         match fetch_and_store_range(source.as_ref(), &config, &database, start_ms, now_ms).await {
             Ok(saved) => {
                 if is_initial {
@@ -76,12 +77,17 @@ pub async fn run_rest_repair(
                 current.repair_status = "error".to_string();
                 current.last_repair_at = Some(chrono::Utc::now().to_rfc3339());
                 warn!(
-                    source = source.name(),
-                    symbol = %config.symbol,
-                    %error,
+                        source = source.name(),
+                        symbol = %config.symbol,
+                        %error,
                     "source backfill/repair failed; will retry"
                 );
             }
+        }
+
+        if was_initial && !is_initial && source.live_poll_covers_repairs() {
+            status.write().await.repair_status = "covered_by_live_poll".to_string();
+            return;
         }
 
         tokio::select! {
@@ -169,7 +175,6 @@ pub async fn run_source_stream(
             symbol = %config.symbol,
             "connected to source 1m candle stream"
         );
-        backoff = 1;
         {
             let mut current = status.write().await;
             current.websocket_status = "connected".to_string();
@@ -188,6 +193,7 @@ pub async fn run_source_stream(
                 item = stream.next() => {
                     match item {
                         Some(Ok(candle)) => {
+                            backoff = 1;
                             status.write().await.last_message_at = Some(chrono::Utc::now().to_rfc3339());
                             match database.save_candle(&candle) {
                                 Ok(true) => {
