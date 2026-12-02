@@ -2,10 +2,10 @@ FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf324871604
 
 WORKDIR /app
 
-COPY bin/legacy-feed/Cargo.toml bin/legacy-feed/Cargo.lock /app/bin/legacy-feed/
-COPY bin/legacy-feed/src /app/bin/legacy-feed/src
+COPY bin/feed/Cargo.toml bin/feed/Cargo.lock /app/bin/feed/
+COPY bin/feed/src /app/bin/feed/src
 
-RUN cargo build --release --locked --manifest-path /app/bin/legacy-feed/Cargo.toml
+RUN cargo build --release --locked --manifest-path /app/bin/feed/Cargo.toml
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 
@@ -19,8 +19,8 @@ WORKDIR /app
 RUN mkdir -p /data && chown 10001:10001 /data
 
 COPY --from=builder --chown=10001:10001 \
-    /app/bin/legacy-feed/target/release/legacy-feed /app/legacy-feed
+    /app/bin/feed/target/release/feed /app/feed
 
 USER 10001:10001
 
-ENTRYPOINT ["/app/legacy-feed"]
+ENTRYPOINT ["/app/feed"]

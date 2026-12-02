@@ -1,6 +1,6 @@
 # Rust Binance OHLCV feed
 
-`bin/legacy-feed` es la versión Rust del servicio `bin/feed`. Cada proceso
+`bin/feed` es el servicio Rust. Cada proceso
 atiende **un solo par source-symbol** (por ahora, Binance y un símbolo), pero
 todos los despliegues usan la misma imagen. El símbolo se selecciona con
 `FEED_SYMBOL`; no se descarga el intervalo pedido por el cliente: la fuente
@@ -32,7 +32,7 @@ cambiar el formato.
 | --- | --- | --- |
 | `FEED_SOURCE` | `binance` | Única fuente soportada |
 | `FEED_SYMBOL` | `BTCUSDT` | Símbolo exclusivo de este proceso |
-| `FEED_DB_PATH` | `data/feed.db` | SQLite; rutas relativas se resuelven desde `bin/legacy-feed` |
+| `FEED_DB_PATH` | `data/feed.db` | SQLite; rutas relativas se resuelven desde `bin/feed` |
 | `FEED_START_DATE` | `2026-11-01` | Inicio del backfill (`YYYY-MM-DD`) |
 | `FEED_STATUS_HOST` | `0.0.0.0` | Dirección HTTP |
 | `FEED_STATUS_PORT` | `8788` | Puerto HTTP y WebSocket |
@@ -56,11 +56,11 @@ entregarlos al collector. Actualmente solo está implementado `binance`.
 Prepara la configuración local una vez:
 
 ```bash
-cp -n bin/legacy-feed/.env.example bin/legacy-feed/.env.dev
-cargo run --release --manifest-path bin/legacy-feed/Cargo.toml
+cp -n bin/feed/.env.example bin/feed/.env.dev
+cargo run --release --manifest-path bin/feed/Cargo.toml
 ```
 
-El proceso carga `bin/legacy-feed/.env.dev` automáticamente, sin importar el
+El proceso carga `bin/feed/.env.dev` automáticamente, sin importar el
 directorio desde el que se ejecute. Las variables ya exportadas en el entorno
 tienen prioridad sobre el archivo. `.env.dev` es opcional, está ignorado por
 Git y no se copia en la imagen; Kubernetes configura el Deployment mediante
