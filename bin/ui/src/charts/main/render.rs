@@ -17,7 +17,6 @@ use crate::{
 use super::{INITIAL_VISIBLE_BARS, indicators};
 
 const WAVE_BAND: Color32 = Color32::from_rgb(105, 105, 105);
-const WAVE_FAST: Color32 = Color32::from_rgb(0, 255, 255);
 const WAVE_BUY: Color32 = Color32::from_rgb(0, 255, 0);
 const WAVE_SELL: Color32 = Color32::from_rgb(255, 0, 0);
 const VOLUME_BAR: Color32 = Color32::from_gray(128);
@@ -127,11 +126,6 @@ pub fn show(
             ui.label(
                 egui::RichText::new("WAVE · BB 20 ×2")
                     .color(WAVE_BAND)
-                    .small(),
-            );
-            ui.label(
-                egui::RichText::new("EMA 3 + AO 5/34")
-                    .color(WAVE_FAST)
                     .small(),
             );
             ui.label(
@@ -336,7 +330,6 @@ pub fn show(
                 ("Wave banda superior", WAVE_BAND, 1.0, 0_usize),
                 ("Wave banda inferior", WAVE_BAND, 1.0, 1_usize),
                 ("Wave basis", Color32::from_gray(170), 1.3, 2_usize),
-                ("Wave EMA 3", WAVE_FAST, 2.0, 3_usize),
             ] {
                 let points = visible_wave_line_points
                     .iter()
@@ -345,7 +338,7 @@ pub fn show(
                             0 => point.upper_band,
                             1 => point.lower_band,
                             2 => point.basis,
-                            _ => point.fast_ema,
+                            _ => None,
                         }?;
                         Some([point.time, value])
                     })
