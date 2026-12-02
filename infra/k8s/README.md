@@ -7,14 +7,17 @@ desplegar workloads todavía.
 
 ## Desarrollo
 
-Construye la imagen desde la raíz del repositorio y asegúrate de que esté
-disponible para los nodos del clúster (cárgala en el clúster local o súbela a un
-registry):
+Con Minikube activo, arranca Skaffold desde la raíz del repositorio:
 
 ```bash
-docker build -f bin/feed/Dockerfile -t microstructure/feed:dev .
-kubectl apply -k infra/k8s/dev
+./dev.sh
 ```
+
+`dev.sh` construye la imagen con el Docker local, la carga en Minikube y ejecuta
+Skaffold para desplegar y seguir los recursos. Un watcher reconstruye la imagen
+y actualiza los Pods si cambia el código de `bin/feed`; los Services permanecen
+activos al cerrar el script. No hace `docker login` ni publica imágenes en un
+registry; las imágenes base públicas se descargan sin autenticación.
 
 El overlay crea:
 

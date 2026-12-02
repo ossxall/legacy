@@ -1,0 +1,8 @@
+**
+!bin/
+!bin/feed/
+!bin/feed/Cargo.toml
+!bin/feed/Cargo.lock
+!bin/feed/Dockerfile
+!bin/feed/src/
+!bin/feed/src/**

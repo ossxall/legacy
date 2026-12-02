@@ -3,15 +3,6 @@ kind: Config
 metadata:
   name: feed-dev
 
-build:
-  local:
-    push: false
-  artifacts:
-    - image: microstructure/feed
-      context: .
-      docker:
-        dockerfile: bin/feed/Dockerfile
-
 manifests:
   kustomize:
     paths:

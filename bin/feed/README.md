@@ -72,5 +72,4 @@ Los manifiestos Kustomize están en `infra/k8s/`: `dev/` crea instancias
 independientes para `binance/BTCUSDT` y `binance/ADAUSDT`, cada una con su
 Deployment y Service. Todos los recursos usan el namespace `default`.
 `base/` guarda la configuración común; `prod/` no despliega workloads todavía. Consulta
-[`infra/k8s/README.md`](../../infra/k8s/README.md) para construir la imagen y
-aplicar el overlay.
+[`infra/k8s/README.md`](../../infra/k8s/README.md) para iniciar Skaffold.

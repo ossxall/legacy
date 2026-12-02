@@ -6,7 +6,7 @@ metadata:
     app.kubernetes.io/name: feed
     app.kubernetes.io/instance: binance-adausdt
 spec:
-  replicas: 1
+  replicas: 0
   selector:
     matchLabels:
       app.kubernetes.io/name: feed
@@ -27,7 +27,7 @@ spec:
       containers:
         - name: feed
           image: microstructure/feed:dev
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Never
           ports:
             - name: http
               containerPort: 8788
