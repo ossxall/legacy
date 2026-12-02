@@ -10,3 +10,4 @@ resources:
   - feed-binance-adausdt.yaml
   - feed-twelvedata-eurusd.yaml
   - feed-coingecko-wethusdc.yaml
+  - feed-coingecko-figr-heloc.yaml
