@@ -401,6 +401,7 @@ mod tests {
             ws_connect_timeout_secs: 10,
             log_level: "info".to_string(),
             twelve_data_api_key: None,
+            coingecko: None,
         };
         let database = Arc::new(Database::open(Path::new(":memory:"), "BTCUSDT").unwrap());
         let now_ms = chrono::Utc::now().timestamp_millis();

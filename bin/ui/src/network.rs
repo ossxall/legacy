@@ -31,6 +31,7 @@ use crate::{
 
 const HISTORY_TIMEOUT: Duration = Duration::from_secs(30);
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+const LIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
 struct WsEnvelope<'a> {
@@ -413,9 +414,19 @@ async fn run_feed_session(context: FeedTaskContext) {
         while !connection_ended {
             tokio::select! {
                 _ = &mut cancel => return,
-                message = socket.next() => {
+                message = time::timeout(LIVE_IDLE_TIMEOUT, socket.next()) => {
                     match message {
-                        Some(Ok(Message::Text(text))) => {
+                        Err(_) => {
+                            logger.warning(
+                                Some(feed_label(&key)),
+                                format!(
+                                    "Sin mensajes live durante {} s; reconectando",
+                                    LIVE_IDLE_TIMEOUT.as_secs()
+                                ),
+                            );
+                            connection_ended = true;
+                        }
+                        Ok(Some(Ok(Message::Text(text)))) => {
                             match serde_json::from_str::<WsEnvelope<'_>>(text.as_ref()) {
                                 Ok(envelope) if envelope.message_type == Some("error") => {
                                     let message = envelope.error.unwrap_or("Error enviado por bin/feed").to_owned();
@@ -441,14 +452,14 @@ async fn run_feed_session(context: FeedTaskContext) {
                                 }
                             }
                         }
-                        Some(Ok(Message::Ping(data))) => {
+                        Ok(Some(Ok(Message::Ping(data)))) => {
                             if socket.send(Message::Pong(data)).await.is_err() {
                                 connection_ended = true;
                             }
                         }
-                        Some(Ok(Message::Close(_))) | None => connection_ended = true,
-                        Some(Ok(_)) => {}
-                        Some(Err(error)) => {
+                        Ok(Some(Ok(Message::Close(_)))) | Ok(None) => connection_ended = true,
+                        Ok(Some(Ok(_))) => {}
+                        Ok(Some(Err(error))) => {
                             send_status(
                                 &calculation_tx,
                                 &logger,

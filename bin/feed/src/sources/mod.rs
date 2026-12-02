@@ -4,6 +4,7 @@ use futures_util::{future::BoxFuture, stream::BoxStream};
 use std::sync::Arc;
 
 pub mod binance;
+pub mod coingecko;
 pub mod twelvedata;
 
 /// Provider adapter contract. Implementations return canonical normalized
@@ -40,8 +41,11 @@ pub fn create(config: &Config) -> Result<Arc<dyn CandleSource>> {
     match config.source.as_str() {
         "binance" => Ok(Arc::new(binance::BinanceSource::new(config)?)),
         "twelvedata" => Ok(Arc::new(twelvedata::TwelveDataSource::new(config)?)),
+        "coingecko" => Ok(Arc::new(coingecko::CoinGeckoSource::new(config)?)),
         source => {
-            bail!("unsupported FEED_SOURCE {source:?}; available sources: binance, twelvedata")
+            bail!(
+                "unsupported FEED_SOURCE {source:?}; available sources: binance, twelvedata, coingecko"
+            )
         }
     }
 }

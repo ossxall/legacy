@@ -1,8 +1,8 @@
 # Kubernetes
 
 Los servicios de feed y sus rutas se despliegan en el namespace `default`.
-`base/` contiene la configuración común del servicio. `dev/` despliega un Pod
-por cada combinación `source-symbol`; `prod/` solo prepara la configuración
+`base/` contiene la configuración común del servicio. `dev/` configura un
+Deployment por cada combinación `source-symbol`; `prod/` solo prepara la configuración
 común, sin desplegar workloads todavía.
 
 ## Traefik y URL común
@@ -59,8 +59,10 @@ Para producción, configura TLS y usa una URL `https://`. La ruta externa
 requiere que `source` y `symbol` coincidan con un feed desplegado. El
 `IngressRoute` se instala con el overlay `dev`; replica `dev/feed-routes.yaml`
 en el overlay de producción cuando este incluya sus Deployments y Services.
-El Deployment `feed-binance-adausdt` está configurado con `replicas: 0`, por lo
-que su ruta responderá cuando se escale a al menos una réplica.
+Los Deployments `feed-binance-adausdt` y `feed-coingecko-wethusdc` están
+configurados con `replicas: 0`; sus rutas responderán al escalarlos a al menos
+una réplica. CoinGecko requiere además configurar el pool y el Secret descritos
+más abajo.
 
 ## Desarrollo
 
@@ -83,6 +85,7 @@ El overlay crea:
 | `feed-binance-btcusdt` | `binance` | `BTCUSDT` | `feed-binance-btcusdt:8788` |
 | `feed-binance-adausdt` | `binance` | `ADAUSDT` | `feed-binance-adausdt:8788` |
 | `feed-twelvedata-eurusd` | `twelvedata` | `EUR/USD` | `feed-twelvedata-eurusd:8788` |
+| `feed-coingecko-wethusdc` | `coingecko` | `WETHUSDC` | `feed-coingecko-wethusdc:8788` |
 
 El Deployment Twelve Data requiere el Secret `feed-twelvedata-credentials`,
 con la clave `FEED_TWELVEDATA_API_KEY`. Créalo antes de iniciar Skaffold,
@@ -91,6 +94,18 @@ exportando la variable localmente (no guardes el valor en el manifiesto):
 ```bash
 kubectl create secret generic feed-twelvedata-credentials -n default \
   --from-literal=FEED_TWELVEDATA_API_KEY="$FEED_TWELVEDATA_API_KEY"
+```
+
+El Deployment CoinGecko requiere el Secret `feed-coingecko-credentials` con
+`FEED_COINGECKO_API_KEY`. Define también la dirección del pool Ethereum en
+`infra/k8s/dev/feed-coingecko-wethusdc.yaml`, reemplazando
+`REPLACE_WITH_ETH_POOL_ADDRESS`. Se deja con `replicas: 0` hasta completar esa
+configuración. Después, crea el Secret y escala el Deployment:
+
+```bash
+kubectl create secret generic feed-coingecko-credentials -n default \
+  --from-literal=FEED_COINGECKO_API_KEY="$FEED_COINGECKO_API_KEY"
+kubectl scale deployment/feed-coingecko-wethusdc -n default --replicas=1
 ```
 
 Cada Service es `ClusterIP` y se puede consumir dentro del clúster por DNS,

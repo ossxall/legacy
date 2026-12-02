@@ -3,9 +3,10 @@
 `bin/feed` es el servicio Rust. Cada proceso
 atiende **un solo par source-symbol**; todos los despliegues usan la misma
 imagen. El símbolo se selecciona con `FEED_SYMBOL`; no se descarga el intervalo
-pedido por el cliente: ambas fuentes entregan velas `1m` y los intervalos
+pedido por el cliente: las fuentes entregan velas `1m` y los intervalos
 mayores se resamplean desde esas velas. Las fuentes disponibles son Binance
-USDⓈ-M Futures (`binance`) y Twelve Data (`twelvedata`).
+USDⓈ-M Futures (`binance`), Twelve Data (`twelvedata`) y CoinGecko Onchain
+(`coingecko`).
 
 ## API
 
@@ -33,13 +34,30 @@ para que los consumidores puedan cambiar de fuente sin cambiar el formato.
 Twelve Data solo proporciona OHLCV en este endpoint; los campos de volumen
 cotizado, operaciones y volumen taker se almacenan como cero.
 
+CoinGecko usa el endpoint REST de OHLCV de pools de GeckoTerminal (red + dirección
+del pool), no el endpoint de precios de monedas, que no entrega OHLCV completo.
+Como ese endpoint no ofrece un WebSocket de velas, el feed consulta cada
+`FEED_COINGECKO_POLL_INTERVAL` segundos (10 por defecto) y publica la vela más
+reciente, incluida la vela aún abierta, por el WebSocket del feed. La API Demo
+permite 100 solicitudes/minuto; la fuente separa las solicitudes al menos un
+segundo y reintenta `429` y errores `5xx` con backoff. Cada consulta, incluidos
+errores HTTP, cuenta para el límite. La API básica ofrece hasta 6 meses de
+historial; se pueden pedir hasta 1000 velas por página. Campos que CoinGecko no
+proporciona (volumen cotizado, operaciones y volumen taker) se almacenan como
+cero.
+
 ## Configuración
 
 | Variable | Predeterminado | Uso |
 | --- | --- | --- |
-| `FEED_SOURCE` | `binance` | `binance` o `twelvedata` |
-| `FEED_SYMBOL` | `BTCUSDT` | Símbolo exclusivo de este proceso (por ejemplo, `AAPL` o `EUR/USD` para Twelve Data) |
+| `FEED_SOURCE` | `binance` | `binance`, `twelvedata` o `coingecko` |
+| `FEED_SYMBOL` | `BTCUSDT` | Etiqueta del mercado que sirve este proceso (p. ej. `WETHUSDC` para CoinGecko) |
 | `FEED_TWELVEDATA_API_KEY` | — | API key obligatoria para `FEED_SOURCE=twelvedata` |
+| `FEED_COINGECKO_API_KEY` | — | API key obligatoria para `FEED_SOURCE=coingecko` |
+| `FEED_COINGECKO_API_PLAN` | `demo` | `demo` o `pro`; selecciona host y cabecera de autenticación |
+| `FEED_COINGECKO_NETWORK` | — | ID de red de CoinGecko Onchain (por ejemplo, `eth` o `solana`) |
+| `FEED_COINGECKO_POOL_ADDRESS` | — | Dirección del pool que se consultará |
+| `FEED_COINGECKO_POLL_INTERVAL` | `10` | Segundos entre consultas de la última vela (mínimo 5) |
 | `FEED_DB_PATH` | `data/feed.db` | SQLite; rutas relativas se resuelven desde `bin/feed` |
 | `FEED_START_DATE` | `2026-11-01` | Inicio del backfill (`YYYY-MM-DD`) |
 | `FEED_STATUS_HOST` | `0.0.0.0` | Dirección HTTP |
@@ -75,7 +93,19 @@ prioridad sobre el `.env` de la raíz y `.env.dev` sobre `bin/feed/.env`; las
 variables exportadas en el entorno tienen prioridad sobre todos los archivos.
 Para Twelve Data define `FEED_TWELVEDATA_API_KEY` en uno de esos archivos. Los
 archivos `.env` son opcionales; `.env.dev` está ignorado por Git y no se copia
-en la imagen. Kubernetes configura el Deployment mediante variables de entorno.
+en la imagen. Para CoinGecko configura además la API key, el ID de red y la
+dirección del pool. Kubernetes configura el Deployment mediante variables de
+entorno.
+
+Ejemplo mínimo para servir el pool WETH/USDC de Ethereum:
+
+```dotenv
+FEED_SOURCE=coingecko
+FEED_SYMBOL=WETHUSDC
+FEED_COINGECKO_API_KEY=tu_clave_demo
+FEED_COINGECKO_NETWORK=eth
+FEED_COINGECKO_POOL_ADDRESS=0x...
+```
 
 ## Kubernetes
 

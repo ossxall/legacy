@@ -9,3 +9,4 @@ resources:
   - feed-binance-btcusdt.yaml
   - feed-binance-adausdt.yaml
   - feed-twelvedata-eurusd.yaml
+  - feed-coingecko-wethusdc.yaml

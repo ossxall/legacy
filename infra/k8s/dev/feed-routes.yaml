@@ -21,3 +21,8 @@ spec:
       services:
         - name: feed-twelvedata-eurusd
           port: 8788
+    - kind: Rule
+      match: PathPrefix(`/live/feed`) && Query(`source`, `coingecko`) && Query(`symbol`, `WETHUSDC`)
+      services:
+        - name: feed-coingecko-wethusdc
+          port: 8788
