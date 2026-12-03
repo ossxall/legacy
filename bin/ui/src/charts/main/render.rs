@@ -204,8 +204,8 @@ pub fn show(
                     .small(),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.button("Ajustar vista")
-                    .on_hover_text("Mostrar todo el historial cargado y ajustar la escala")
+                ui.button("Fit view")
+                    .on_hover_text("Show the entire loaded history and fit the scale")
                     .clicked()
             })
             .inner
@@ -214,7 +214,7 @@ pub fn show(
     if fit_to_content {
         logger.info(
             Some(feed.to_owned()),
-            "Vista del gráfico ajustada al historial cargado",
+            "Chart view fitted to the loaded history",
         );
     }
 

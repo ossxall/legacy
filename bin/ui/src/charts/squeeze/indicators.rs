@@ -86,7 +86,7 @@ fn calculate_samples(
         || !config.kc_multiplier.is_finite()
     {
         return Err(
-            "Los periodos de Squeeze deben ser positivos y los multiplicadores finitos".to_owned(),
+            "Squeeze periods must be positive and the multipliers finite".to_owned(),
         );
     }
 
@@ -98,7 +98,7 @@ fn calculate_samples(
             || sample.1 < sample.2
     }) {
         return Err(
-            "Squeeze necesita timestamps y precios OHLC finitos, con high >= low".to_owned(),
+            "Squeeze needs finite timestamps and OHLC prices, with high >= low".to_owned(),
         );
     }
 

@@ -42,7 +42,7 @@ pub fn show(
     if data.points.is_empty() {
         ui.label(
             egui::RichText::new(format!(
-                "Calentando RSI: {} / {} barras",
+                "Warming up RSI: {} / {} bars",
                 bars.len().min(super::WARMUP_BARS as usize),
                 super::WARMUP_BARS
             ))
@@ -93,9 +93,9 @@ pub fn show(
         .allow_boxed_zoom(false)
         .show(ui, |plot_ui| {
             for (name, level) in [
-                (format!("Sobreventa · {OVERSOLD:.0}"), OVERSOLD),
-                ("RSI medio · 50".to_owned(), 50.0),
-                (format!("Sobrecompra · {OVERBOUGHT:.0}"), OVERBOUGHT),
+                (format!("Oversold · {OVERSOLD:.0}"), OVERSOLD),
+                ("RSI middle · 50".to_owned(), 50.0),
+                (format!("Overbought · {OVERBOUGHT:.0}"), OVERBOUGHT),
             ] {
                 let mut line = HLine::new(name, level)
                     .color(GRID.linear_multiply(0.65))
@@ -130,7 +130,7 @@ fn add_divergences(plot_ui: &mut egui_plot::PlotUi<'_>, points: &[RsiPoint]) {
         if let Some(from) = point.bullish_divergence_from {
             plot_ui.line(
                 Line::new(
-                    "Divergencia alcista RSI",
+                    "Bullish divergence RSI",
                     PlotPoints::from(vec![from, current]),
                 )
                 .id(("rsi-bullish-divergence", index))
@@ -142,7 +142,7 @@ fn add_divergences(plot_ui: &mut egui_plot::PlotUi<'_>, points: &[RsiPoint]) {
         if let Some(from) = point.bearish_divergence_from {
             plot_ui.line(
                 Line::new(
-                    "Divergencia bajista RSI",
+                    "Bearish divergence RSI",
                     PlotPoints::from(vec![from, current]),
                 )
                 .id(("rsi-bearish-divergence", index))
@@ -164,7 +164,7 @@ fn show_latest_value(ui: &mut egui::Ui, data: &RsiIndicatorData) {
         );
         if let Some(point) = data.points.last() {
             ui.separator();
-            ui.label(egui::RichText::new("Actual").color(MUTED).small());
+            ui.label(egui::RichText::new("Current").color(MUTED).small());
             ui.label(
                 egui::RichText::new(format!("{:.2}", point.value))
                     .color(RSI_COLOR)
@@ -177,12 +177,12 @@ fn show_latest_value(ui: &mut egui::Ui, data: &RsiIndicatorData) {
         ui.label(egui::RichText::new("33 · 50 · 67").color(GRID).small());
         ui.separator();
         ui.label(
-            egui::RichText::new("Divergencia alcista")
+            egui::RichText::new("Bullish divergence")
                 .color(LIME)
                 .small(),
         );
         ui.label(
-            egui::RichText::new("Divergencia bajista")
+            egui::RichText::new("Bearish divergence")
                 .color(BEARISH_COLOR)
                 .small(),
         );

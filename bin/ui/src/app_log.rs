@@ -138,8 +138,8 @@ mod tests {
     #[test]
     fn repeated_status_entries_are_coalesced() {
         let logger = AppLogger::new(egui::Context::default());
-        logger.info(Some("binance/BTCUSDT/1m".into()), "Conectando");
-        logger.info(Some("binance/BTCUSDT/1m".into()), "Conectando");
+        logger.info(Some("binance/BTCUSDT/1m".into()), "Connecting");
+        logger.info(Some("binance/BTCUSDT/1m".into()), "Connecting");
 
         let entries = logger.snapshot();
         assert_eq!(entries.len(), 1);
@@ -151,13 +151,13 @@ mod tests {
     fn log_buffer_is_bounded_and_can_be_cleared() {
         let logger = AppLogger::new(egui::Context::default());
         for index in 0..501 {
-            logger.info(None, format!("evento-{index}"));
+            logger.info(None, format!("event-{index}"));
         }
 
         let entries = logger.snapshot();
         assert_eq!(entries.len(), 500);
-        assert_eq!(entries.first().unwrap().message, "evento-1");
-        assert_eq!(entries.last().unwrap().message, "evento-500");
+        assert_eq!(entries.first().unwrap().message, "event-1");
+        assert_eq!(entries.last().unwrap().message, "event-500");
 
         logger.clear();
         assert!(logger.snapshot().is_empty());

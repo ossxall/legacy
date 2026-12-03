@@ -83,7 +83,7 @@ pub fn show(
         return;
     };
     if let Some(error) = &data.error {
-        ui.colored_label(MINUS_DI_COLOR, format!("No se pudo calcular ADX: {error}"));
+        ui.colored_label(MINUS_DI_COLOR, format!("Could not calculate ADX: {error}"));
         return;
     }
 
@@ -92,7 +92,7 @@ pub fn show(
     if data.points.iter().all(|point| point.adx.is_none()) {
         ui.label(
             egui::RichText::new(format!(
-                "Calentando ADX: {} / {} barras",
+                "Warming up ADX: {} / {} bars",
                 bars.len().min(ADX_FIRST_BAR + 1),
                 ADX_FIRST_BAR + 1
             ))
@@ -114,7 +114,7 @@ pub fn show(
         .collect::<Vec<_>>();
     let (adx_history, curvature_segment) =
         split_adx_for_curvature(adx, settings.curvature_samples, curvature);
-    let curvature_line_name = format!("Curvatura ADX · últimos {}", settings.curvature_samples);
+    let curvature_line_name = format!("ADX curvature · last {}", settings.curvature_samples);
     let curvature_color = curvature
         .map(|curvature| curvature_heat_color(curvature_heat_strength(curvature.deviation_adx)));
     let plus_di = data
@@ -182,7 +182,7 @@ pub fn show(
             }
 
             plot_ui.hline(
-                HLine::new("Tendencia débil · 20", WEAK_TREND_LEVEL)
+                HLine::new("Weak trend · 20", WEAK_TREND_LEVEL)
                     .color(GRID)
                     .style(LineStyle::dashed_dense())
                     .allow_hover(false),
@@ -209,7 +209,7 @@ pub fn show(
             }
             if !downward_reversals.is_empty() {
                 plot_ui.points(
-                    Points::new("Reversal bajista ADX", PlotPoints::from(downward_reversals))
+                    Points::new("Bearish reversal ADX", PlotPoints::from(downward_reversals))
                         .shape(MarkerShape::Down)
                         .radius(5.0)
                         .color(REVERSAL_COLOR),
@@ -238,11 +238,11 @@ fn show_settings(
             logger.info(
                 Some(feed.to_owned()),
                 format!(
-                    "ADX #{chart_id}: visualización de +DI {}",
+                    "ADX #{chart_id}: +DI display {}",
                     if settings.show_plus_di {
-                        "activada"
+                        "enabled"
                     } else {
-                        "desactivada"
+                        "disabled"
                     }
                 ),
             );
@@ -251,11 +251,11 @@ fn show_settings(
             logger.info(
                 Some(feed.to_owned()),
                 format!(
-                    "ADX #{chart_id}: visualización de -DI {}",
+                    "ADX #{chart_id}: -DI display {}",
                     if settings.show_minus_di {
-                        "activada"
+                        "enabled"
                     } else {
-                        "desactivada"
+                        "disabled"
                     }
                 ),
             );
@@ -272,14 +272,14 @@ fn show_settings(
             logger.info(
                 Some(feed.to_owned()),
                 format!(
-                    "ADX #{chart_id}: Key level configurado en {:.1}",
+                    "ADX #{chart_id}: Key level set to {:.1}",
                     settings.key_level
                 ),
             );
         }
-        level_response.on_hover_text("Nivel de referencia ADX, entre 0 y 100");
+        level_response.on_hover_text("ADX reference level, between 0 and 100");
 
-        ui.label(egui::RichText::new("Curva N").color(ADX_COLOR).small());
+        ui.label(egui::RichText::new("Curve N").color(ADX_COLOR).small());
         let curvature_response = ui.add(
             egui::DragValue::new(&mut settings.curvature_samples)
                 .range(MIN_CURVATURE_SAMPLES..=MAX_CURVATURE_SAMPLES)
@@ -289,13 +289,13 @@ fn show_settings(
             logger.info(
                 Some(feed.to_owned()),
                 format!(
-                    "ADX #{chart_id}: muestra de curvatura configurada en {} valores",
+                    "ADX #{chart_id}: curvature sample set to {} values",
                     settings.curvature_samples
                 ),
             );
         }
         curvature_response
-            .on_hover_text("Número de valores ADX usados para medir la curvatura (entre 3 y 100)");
+            .on_hover_text("Number of ADX values used to measure curvature (between 3 and 100)");
     });
     ui.ctx()
         .data_mut(|data| data.insert_temp(settings_id, *settings));
@@ -338,18 +338,18 @@ fn show_latest_values(
             }
             ui.separator();
             let strength = if point.adx.unwrap_or_default() >= settings.key_level {
-                "tendencia fuerte"
+                "strong trend"
             } else if point.adx.unwrap_or_default() >= WEAK_TREND_LEVEL {
-                "tendencia en desarrollo"
+                "developing trend"
             } else {
-                "tendencia débil"
+                "weak trend"
             };
             ui.label(egui::RichText::new(strength).color(TEXT).small());
             if settings.show_plus_di && settings.show_minus_di {
                 let direction = match (point.plus_di, point.minus_di) {
-                    (Some(plus), Some(minus)) if plus > minus => "alcista",
-                    (Some(_), Some(_)) => "bajista",
-                    _ => "sin dirección",
+                    (Some(plus), Some(minus)) if plus > minus => "bullish",
+                    (Some(_), Some(_)) => "bearish",
+                    _ => "no direction",
                 };
                 ui.label(
                     egui::RichText::new(format!("· {direction}"))
@@ -358,7 +358,7 @@ fn show_latest_values(
                 );
             }
             ui.separator();
-            ui.label(egui::RichText::new(format!("Curva ({})", settings.curvature_samples))
+            ui.label(egui::RichText::new(format!("Curve ({})", settings.curvature_samples))
                 .color(GRID)
                 .small());
             if let Some(curvature) = curvature {
@@ -370,13 +370,13 @@ fn show_latest_values(
                         .small(),
                 );
                 let mut explanation = format!(
-                    "Desviación vertical máxima respecto a la recta entre los extremos de los últimos {} valores, en puntos ADX. Positivo: arco superior (∩); negativo: arco inferior (∪). El tramo reciente de la línea pasa de morado a rojo y alcanza rojo completo en {:.1} puntos ADX.",
+                    "Maximum vertical deviation from the chord between the endpoints of the last {} values, in ADX points. Positive: upper arc (∩); negative: lower arc (∪). The recent part of the line shifts from purple to red and reaches full red at {:.1} ADX points.",
                     settings.curvature_samples,
                     FULL_CURVATURE_HEAT_ADX_POINTS,
                 );
                 if let Some(index) = curvature.max_deviation_index {
                     explanation.push_str(&format!(
-                        " Mayor desviación en el punto {} de {}.",
+                        " Largest deviation at point {} of {}.",
                         index + 1,
                         settings.curvature_samples
                     ));
@@ -384,7 +384,7 @@ fn show_latest_values(
                 response.on_hover_text(explanation);
             } else {
                 ui.label(egui::RichText::new("—").color(TEXT).small())
-                    .on_hover_text("Se necesitan suficientes valores ADX para calcular la curvatura.");
+                    .on_hover_text("Not enough ADX values to calculate curvature.");
             }
         }
     });

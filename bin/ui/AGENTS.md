@@ -1,22 +1,22 @@
-# Instrucciones para `native-ui`
+# Instructions for `native-ui`
 
-- Al trabajar en este proyecto, consulta `egui_plot-0.38.0/` cuando necesites verificar la API o el comportamiento de `egui_plot`. Es la copia local de referencia para la versión usada por este proyecto.
-- Empieza por su `README.md` y `egui_plot/Cargo.toml`; para detalles concretos, revisa los ejemplos y el código fuente dentro de esa carpeta.
-- No supongas que la API coincide con otras versiones de `egui_plot`: comprueba los nombres, tipos y firmas en esta copia antes de implementarlos.
-- Trata `egui_plot-0.38.0/` como código de dependencia: no lo modifiques salvo que la tarea pida expresamente cambiar esa dependencia.
-- Mantén los cambios de la aplicación en el código de `native-ui` y no cambies la configuración de dependencias solo por consultar esta referencia.
+- When working on this project, consult `egui_plot-0.38.0/` when you need to verify the `egui_plot` API or behavior. It is the local reference copy for the version used by this project.
+- Start with its `README.md` and `egui_plot/Cargo.toml`; for specific details, review the examples and source code inside that folder.
+- Do not assume the API matches other versions of `egui_plot`: check the names, types, and signatures in this copy before implementing them.
+- Treat `egui_plot-0.38.0/` as dependency code: do not modify it unless the task explicitly asks to change that dependency.
+- Keep application changes in the `native-ui` code and do not change the dependency configuration just to consult this reference.
 
-## Registro de eventos
+## Event logging
 
-- Registra con `AppLogger` (`src/app_log.rs`) cada evento importante del funcionamiento de la aplicación para que aparezca en el diálogo «Estado y logs» de la UI. Revisa `src/app.rs` para ver cómo se muestra el diálogo y cómo se comparte el logger.
-- Incluye, cuando corresponda, el inicio y resultado de acciones del usuario, cambios relevantes de estado, operaciones de carga y eventos de red (conexión, desconexión, reintentos y errores). Usa `info` para el flujo normal, `warning` para situaciones recuperables y `error` para fallos; añade el contexto del feed cuando esté disponible.
-- No registres cada frame, tick de mercado ni eventos repetitivos de bajo valor. Evita incluir credenciales u otros datos sensibles y redacta mensajes claros que permitan entender qué ocurrió y su resultado.
+- Log every important application event with `AppLogger` (`src/app_log.rs`) so it appears in the UI's «Status and logs» dialog. Review `src/app.rs` to see how the dialog is displayed and how the logger is shared.
+- Include, when applicable, the start and result of user actions, relevant state changes, loading operations, and network events (connection, disconnection, retries, and errors). Use `info` for the normal flow, `warning` for recoverable situations, and `error` for failures; add the feed context when available.
+- Do not log every frame, market tick, or repetitive low-value event. Avoid including credentials or other sensitive data, and write clear messages that convey what happened and its result.
 
-## Tema visual
+## Visual theme
 
-- Mantén una identidad oscura, minimalista y de alto contraste: fondo negro (`#000000`), texto y ejes blancos (`#FFFFFF`) y cuadrícula discreta LightSlateGray (`#778899`).
-- En los gráficos, usa verde lima (`#00FF00`) para bordes y mechas de ambas velas, la línea de precio, señales alcistas y soportes importantes. Usa cuerpo negro (`#000000`) para velas alcistas y blanco (`#FFFFFF`) para bajistas; los volúmenes pueden usar LimeGreen (`#32CD32`).
-- Reserva rojo (`#FF0000`) para el precio Ask, señales bajistas, resistencias y niveles de riesgo como Stop Loss. Usa LightSlateGray (`#778899`) para Bid.
-- Para indicadores, evita competir visualmente con las velas: usa cian (`#00FFFF`) para la media móvil rápida, DodgerBlue (`#1E90FF`) para la lenta, Gold (`#FFD700`) para EMA de tendencia y entradas, Magenta (`#FF00FF`) para VWAP, MediumPurple (`#9370DB`) para RSI y DeepSkyBlue (`#00BFFF`) para MACD. Usa DimGray (`#696969`) para bandas de Bollinger.
-- En objetos y señales, usa DarkGreen (`#006400`) para zonas de demanda, DarkRed (`#8B0000`) para zonas de oferta, LimeGreen (`#32CD32`) para Take Profit y Gainsboro (`#DCDCDC`) para anotaciones. Los acentos secundarios disponibles son MediumSeaGreen (`#3CB371`), GreenYellow (`#ADFF2F`), PaleGreen (`#98FB98`), Turquoise (`#40E0D0`), LightCoral (`#F08080`) y DarkSlateGray (`#2F4F4F`).
-- Aplica amarillo y naranja con moderación para alertas y niveles relevantes; reserva violetas y magentas para indicadores secundarios u osciladores, y grises para cuadrículas, separadores y anotaciones discretas. Conserva siempre el contraste y el significado consistente de cada color.
+- Maintain a dark, minimalist, high-contrast identity: black background (`#000000`), white text and axes (`#FFFFFF`), and a subtle LightSlateGray grid (`#778899`).
+- In charts, use lime green (`#00FF00`) for the borders and wicks of both candle types, the price line, bullish signals, and important supports. Use a black body (`#000000`) for bullish candles and white (`#FFFFFF`) for bearish ones; volumes may use LimeGreen (`#32CD32`).
+- Reserve red (`#FF0000`) for the Ask price, bearish signals, resistances, and risk levels such as Stop Loss. Use LightSlateGray (`#778899`) for Bid.
+- For indicators, avoid competing visually with the candles: use cyan (`#00FFFF`) for the fast moving average, DodgerBlue (`#1E90FF`) for the slow one, Gold (`#FFD700`) for the trend EMA and entries, Magenta (`#FF00FF`) for VWAP, MediumPurple (`#9370DB`) for RSI, and DeepSkyBlue (`#00BFFF`) for MACD. Use DimGray (`#696969`) for Bollinger bands.
+- For objects and signals, use DarkGreen (`#006400`) for demand zones, DarkRed (`#8B0000`) for supply zones, LimeGreen (`#32CD32`) for Take Profit, and Gainsboro (`#DCDCDC`) for annotations. The available secondary accents are MediumSeaGreen (`#3CB371`), GreenYellow (`#ADFF2F`), PaleGreen (`#98FB98`), Turquoise (`#40E0D0`), LightCoral (`#F08080`), and DarkSlateGray (`#2F4F4F`).
+- Apply yellow and orange sparingly for alerts and relevant levels; reserve violets and magentas for secondary indicators or oscillators, and grays for grids, separators, and subtle annotations. Always preserve contrast and the consistent meaning of each color.

@@ -339,7 +339,7 @@ fn spawn_history_request(
 ) -> JoinHandle<()> {
     logger.info(
         Some(feed_label(&key)),
-        format!("Solicitando history OHLCV (limit={history_limit})"),
+        format!("Requesting OHLCV history (limit={history_limit})"),
     );
     tokio::spawn(async move {
         let mut response =
@@ -354,12 +354,12 @@ fn spawn_history_request(
                 Ok(bytes) => {
                     logger.info(
                         Some(feed_label(&key)),
-                        format!("History OHLCV recibido: {} bytes", bytes.len()),
+                        format!("OHLCV history received: {} bytes", bytes.len()),
                     );
                     Ok(bytes)
                 }
                 Err(error) => {
-                    let message = format!("No se pudo leer el histórico OHLCV: {error}");
+                    let message = format!("Could not read the OHLCV history: {error}");
                     logger.error(Some(feed_label(&key)), message.clone());
                     Err(message)
                 }
@@ -368,14 +368,14 @@ fn spawn_history_request(
                 let status = response.status();
                 let body = response.text().await.unwrap_or_default();
                 let message = format!(
-                    "No se pudo solicitar el histórico OHLCV: HTTP {status}{}",
+                    "Could not request the OHLCV history: HTTP {status}{}",
                     body_excerpt(&body)
                 );
                 logger.error(Some(feed_label(&key)), message.clone());
                 Err(message)
             }
             Err(error) => {
-                let message = format!("No se pudo solicitar el histórico OHLCV: {error}");
+                let message = format!("Could not request the OHLCV history: {error}");
                 logger.error(Some(feed_label(&key)), message.clone());
                 Err(message)
             }
@@ -455,7 +455,7 @@ async fn run_feed_session(context: FeedTaskContext) {
 
     logger.info(
         Some(feed_label(&key)),
-        "Conectando al WebSocket de bin/feed",
+        "Connecting to the bin/feed WebSocket",
     );
     loop {
         send_status(&calculation_tx, &logger, &key, FeedStatus::Connecting);
@@ -516,7 +516,7 @@ async fn run_feed_session(context: FeedTaskContext) {
                             logger.warning(
                                 Some(feed_label(&key)),
                                 format!(
-                                    "Sin mensajes live durante {} s; reconectando",
+                                    "No live messages for {} s; reconnecting",
                                     LIVE_IDLE_TIMEOUT.as_secs()
                                 ),
                             );
@@ -525,7 +525,7 @@ async fn run_feed_session(context: FeedTaskContext) {
                         Ok(Some(Ok(Message::Text(text)))) => {
                             match serde_json::from_str::<WsEnvelope<'_>>(text.as_ref()) {
                                 Ok(envelope) if envelope.message_type == Some("error") => {
-                                    let message = envelope.error.unwrap_or("Error enviado por bin/feed").to_owned();
+                                    let message = envelope.error.unwrap_or("Error sent by bin/feed").to_owned();
                                     send_status(
                                         &calculation_tx,
                                         &logger,
@@ -543,7 +543,7 @@ async fn run_feed_session(context: FeedTaskContext) {
                                         &calculation_tx,
                                         &logger,
                                         &key,
-                                        FeedStatus::Error(format!("Mensaje WebSocket inválido: {error}")),
+                                        FeedStatus::Error(format!("Invalid WebSocket message: {error}")),
                                     );
                                 }
                             }
@@ -638,13 +638,13 @@ fn feed_coingecko_pool_query(key: &FeedKey) -> Vec<(String, String)> {
 fn market_fallback_message(key: &FeedKey) -> String {
     match (&key.network, &key.pool_address) {
         (Some(network), Some(pool_address)) if key.source == "coingecko" => format!(
-            "bin/feed no está disponible para este source-symbol; solicitando datos a bin/market con el pool {network}:{pool_address} de /symbols"
+            "bin/feed is not available for this source-symbol; requesting data from bin/market with the pool {network}:{pool_address} from /symbols"
         ),
         _ if key.source == "coingecko" && key.provider_id.is_some() => format!(
-            "bin/feed no está disponible para este source-symbol; solicitando datos a bin/market con provider_id {} de /symbols",
+            "bin/feed is not available for this source-symbol; requesting data from bin/market with provider_id {} from /symbols",
             key.provider_id.as_deref().unwrap_or_default()
         ),
-        _ => "bin/feed no está disponible para este source-symbol; solicitando datos a bin/market"
+        _ => "bin/feed is not available for this source-symbol; requesting data from bin/market"
             .to_owned(),
     }
 }
@@ -732,8 +732,8 @@ fn send_status(
     let feed = Some(feed_label(key));
     match &status {
         FeedStatus::Loading | FeedStatus::Connecting => {}
-        FeedStatus::Live => logger.info(feed, "WebSocket conectado; feed live activo"),
-        FeedStatus::Disconnected => logger.warning(feed, "WebSocket desconectado; reintentando"),
+        FeedStatus::Live => logger.info(feed, "WebSocket connected; live feed active"),
+        FeedStatus::Disconnected => logger.warning(feed, "WebSocket disconnected; retrying"),
         FeedStatus::Error(error) => logger.error(feed, error.clone()),
     }
     let _ = calculation_tx.send(CalculationInput::Status(status));
@@ -858,7 +858,7 @@ mod tests {
         assert!(market_websocket_url("ws://localhost/live/market/ws", &key).contains(
             "symbol_metadata=%7B%22rank%22%3A1%2C%22symbol%22%3A%22WETHUSDC%22%2C%22source_data%22%3A%7B%22market_cap%22%3A123.5%7D%7D"
         ));
-        assert!(market_fallback_message(&key).contains("pool eth:0x1234 de /symbols"));
+        assert!(market_fallback_message(&key).contains("pool eth:0x1234 from /symbols"));
     }
 
     #[test]

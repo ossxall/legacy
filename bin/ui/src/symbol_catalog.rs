@@ -138,7 +138,7 @@ impl SourceCatalog {
             format!(
                 "{} · {}",
                 choice.symbol,
-                choice.provider_id.as_deref().unwrap_or("sin provider_id")
+                choice.provider_id.as_deref().unwrap_or("without provider_id")
             )
         } else {
             choice.symbol.clone()
@@ -222,13 +222,13 @@ pub async fn run_catalog_worker(
     let mut catalog = SymbolCatalog::loading();
     let mut warned = HashSet::new();
 
-    logger.info(None, "Carga dinámica de catálogos desde /symbols iniciada");
+    logger.info(None, "Dynamic catalog loading from /symbols started");
 
     loop {
         let next_catalog = match fetch_catalogs(&client, &endpoint_url).await {
             Ok(sources) => {
                 if warned.remove("/symbols") {
-                    logger.info(None, "Conexión con /symbols recuperada");
+                    logger.info(None, "Connection to /symbols restored");
                 }
                 let mut next_sources = BTreeMap::new();
                 for (source, next) in sources {
@@ -250,7 +250,7 @@ pub async fn run_catalog_worker(
                                 logger.info(
                                     None,
                                     format!(
-                                        "Catálogo {source} cargado: {} símbolos, {pool_count} con pool",
+                                        "Catalog {source} loaded: {} symbols, {pool_count} with pool",
                                         next.symbols.len()
                                     ),
                                 );
@@ -261,7 +261,7 @@ pub async fn run_catalog_worker(
                                 logger.warning(
                                     None,
                                     format!(
-                                        "El catálogo de {source} está vacío; revisa el servicio symbols"
+                                        "The {source} catalog is empty; check the symbols service"
                                     ),
                                 );
                             }
@@ -277,7 +277,7 @@ pub async fn run_catalog_worker(
             }
             Err(error) => {
                 if warned.insert("/symbols".to_owned()) {
-                    logger.warning(None, format!("No se pudo cargar /symbols: {error}"));
+                    logger.warning(None, format!("Could not load /symbols: {error}"));
                 }
                 SymbolCatalog {
                     load_status: CatalogLoadStatus::Unavailable,
@@ -335,16 +335,16 @@ async fn fetch_catalogs(
 fn parse_symbols_catalog(body: &str) -> Result<BTreeMap<String, SourceCatalog>, String> {
     let payload: Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
     let Some(sources) = payload.as_object() else {
-        return Err("la respuesta de /symbols debe ser un objeto de fuentes".to_owned());
+        return Err("the /symbols response must be an object of sources".to_owned());
     };
     if sources.is_empty() {
-        return Err("/symbols no devolvió ningún catálogo".to_owned());
+        return Err("/symbols returned no catalogs".to_owned());
     }
 
     let mut catalogs = BTreeMap::new();
     for (source, source_payload) in sources {
         let response = parse_symbols_response(&source_payload.to_string(), source)
-            .map_err(|error| format!("catálogo {source} no válido: {error}"))?;
+            .map_err(|error| format!("invalid {source} catalog: {error}"))?;
         let response_payload = Arc::new(source_payload.clone());
         let catalog = if response.symbols.is_empty() {
             SourceCatalog::empty(response_payload)
@@ -366,7 +366,7 @@ fn parse_symbols_response(body: &str, expected_source: &str) -> Result<SymbolsRe
         serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
     if response.source != expected_source {
         return Err(format!(
-            "la clave «{expected_source}» contiene el catálogo «{}»",
+            "the key «{expected_source}» contains the catalog «{}»",
             response.source
         ));
     }

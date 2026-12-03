@@ -1,21 +1,21 @@
-"""Cálculo de la media móvil exponencial mediante TA-Lib."""
+"""Exponential moving average calculation using TA-Lib."""
 
 import numpy as np
 import talib
 
 
 def calculate_ema(values, timeperiod=14):
-    """Devuelve la EMA y usa ``None`` en los valores sin período suficiente."""
+    """Return the EMA and use ``None`` for values without a full period."""
     if isinstance(timeperiod, bool) or not isinstance(timeperiod, int):
-        raise ValueError("timeperiod debe ser un entero")
+        raise ValueError("timeperiod must be an integer")
     if timeperiod < 2:
-        raise ValueError("timeperiod debe ser mayor o igual a 2")
+        raise ValueError("timeperiod must be greater than or equal to 2")
 
     prices = np.asarray(list(values), dtype=np.float64)
     if prices.ndim != 1:
-        raise ValueError("values debe ser una secuencia unidimensional")
+        raise ValueError("values must be a one-dimensional sequence")
     if not np.isfinite(prices).all():
-        raise ValueError("values solo puede contener números finitos")
+        raise ValueError("values may only contain finite numbers")
 
     ema_values = talib.EMA(prices, timeperiod=timeperiod)
     return [None if np.isnan(value) else float(value) for value in ema_values]

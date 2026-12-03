@@ -46,7 +46,7 @@ impl BarCloseAudioController {
         player.set_volume(BELL_VOLUME);
         player.append(bell.clone());
         player.play();
-        logger.info(Some(feed.to_string()), "Campana emitida por cierre de Bar");
+        logger.info(Some(feed.to_string()), "Bell emitted on Bar close");
     }
 
     fn decode_bell(&mut self, feed: &str, logger: &AppLogger) {
@@ -59,7 +59,7 @@ impl BarCloseAudioController {
                 self.bell_unavailable = true;
                 logger.error(
                     Some(feed.to_string()),
-                    format!("No se pudo decodificar src/assets/bell.wav: {error}"),
+                    format!("Could not decode src/assets/bell.wav: {error}"),
                 );
             }
         }
@@ -75,7 +75,7 @@ impl BarCloseAudioController {
                 if self.output_unavailable {
                     logger.info(
                         Some(feed.to_string()),
-                        "Salida de audio disponible; campana de cierre reactivada",
+                        "Audio output available; close bell re-enabled",
                     );
                 }
                 self.output_unavailable = false;
@@ -84,7 +84,7 @@ impl BarCloseAudioController {
                 if !self.output_unavailable {
                     logger.warning(
                         Some(feed.to_string()),
-                        format!("No se pudo iniciar la campana de cierre de Bar: {error}"),
+                        format!("Could not start the Bar close bell: {error}"),
                     );
                 }
                 self.output_unavailable = true;

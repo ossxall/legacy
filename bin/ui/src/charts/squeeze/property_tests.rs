@@ -26,8 +26,8 @@ fn pine_source_defaults_and_formulas_match_the_rust_indicator() {
         "lengthKC = input.int(20, title=\"KC Length\", minval=1)",
         "multKC = input.float(1.5, title=\"KC MultFactor\")",
         "useTrueRange = input.bool(true, title=\"Use TrueRange (KC)\")",
-        "pivotLeft = input.int(2, title=\"Barras a la izquierda del pivote\", minval=1)",
-        "pivotRight = input.int(2, title=\"Barras a la derecha del pivote\", minval=1)",
+        "pivotLeft = input.int(2, title=\"Bars to the left of the pivot\", minval=1)",
+        "pivotRight = input.int(2, title=\"Bars to the right of the pivot\", minval=1)",
         "basis = ta.sma(source, length)",
         "dev = mult * ta.stdev(source, length)",
         "range = useTrueRange ? ta.tr(true) : high - low",
@@ -50,7 +50,7 @@ fn pine_source_defaults_and_formulas_match_the_rust_indicator() {
     ] {
         assert!(
             PINE_SOURCE.contains(source_fragment),
-            "squeeze.pine ya no contiene la fórmula/default esperado: {source_fragment}"
+            "squeeze.pine no longer contains the expected formula/default: {source_fragment}"
         );
     }
 

@@ -8,7 +8,7 @@ const SECONDS_PER_DAY: i64 = 86_400;
 
 pub(super) fn show_waiting(ui: &mut egui::Ui) {
     ui.centered_and_justified(|ui| {
-        ui.label(RichText::new("Esperando history/live…").color(MUTED));
+        ui.label(RichText::new("Waiting for history/live…").color(MUTED));
     });
 }
 

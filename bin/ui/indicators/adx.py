@@ -1,4 +1,4 @@
-"""Cálculo propio del ADX y sus líneas direccionales mediante suavizado Wilder."""
+"""Native ADX calculation and its directional lines using Wilder smoothing."""
 
 import math
 
@@ -11,14 +11,14 @@ TA_ZERO_EPSILON = 1e-14
 
 
 def calculate_adx(candles, timeperiod=DEFAULT_TIMEPERIOD):
-    """Devuelve las velas enriquecidas con ADX, +DI, -DI y giros bajistas."""
+    """Return candles enriched with ADX, +DI, -DI, and downward reversals."""
     if (
         isinstance(timeperiod, bool)
         or not isinstance(timeperiod, int)
         or not MIN_TIMEPERIOD <= timeperiod <= MAX_TIMEPERIOD
     ):
         raise ValueError(
-            f"timeperiod debe ser un entero entre {MIN_TIMEPERIOD} y {MAX_TIMEPERIOD}"
+            f"timeperiod must be an integer between {MIN_TIMEPERIOD} and {MAX_TIMEPERIOD}"
         )
 
     candles = list(candles)
@@ -31,12 +31,12 @@ def calculate_adx(candles, timeperiod=DEFAULT_TIMEPERIOD):
             close = float(candle["close"])
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(
-                f"Vela {index}: se requieren precios high, low y close válidos"
+                f"Candle {index}: valid high, low, and close prices are required"
             ) from exc
 
         if not all(math.isfinite(value) for value in (high, low, close)) or high < low:
             raise ValueError(
-                f"Vela {index}: high, low y close deben ser finitos y high >= low"
+                f"Candle {index}: high, low, and close must be finite and high >= low"
             )
 
         row = dict(candle)

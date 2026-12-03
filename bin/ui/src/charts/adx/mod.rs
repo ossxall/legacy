@@ -9,7 +9,7 @@ use crate::{
 pub(super) const PERIOD: i32 = 14;
 const WARMUP_BARS: u64 = 100;
 
-pub(super) const TITLE: &str = "ADX · DIRECCIÓN";
+pub(super) const TITLE: &str = "ADX · DIRECTION";
 pub(super) const MENU_LABEL: &str = "ADX";
 
 pub(super) use render::show;

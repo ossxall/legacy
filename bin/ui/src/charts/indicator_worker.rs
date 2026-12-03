@@ -78,12 +78,12 @@ pub fn spawn_indicator_worker(config: IndicatorWorkerConfig) -> thread::JoinHand
                         if !adx_error_active {
                             logger.warning(
                                 Some(feed.clone()),
-                                format!("No se pudo calcular ADX: {error}"),
+                                format!("Could not calculate ADX: {error}"),
                             );
                             adx_error_active = true;
                         }
                     } else if adx_error_active {
-                        logger.info(Some(feed.clone()), "El cálculo de ADX se recuperó");
+                        logger.info(Some(feed.clone()), "ADX calculation recovered");
                         adx_error_active = false;
                     }
                 }
@@ -92,12 +92,12 @@ pub fn spawn_indicator_worker(config: IndicatorWorkerConfig) -> thread::JoinHand
                         if !squeeze_error_active {
                             logger.warning(
                                 Some(feed.clone()),
-                                format!("No se pudo calcular Squeeze: {error}"),
+                                format!("Could not calculate Squeeze: {error}"),
                             );
                             squeeze_error_active = true;
                         }
                     } else if squeeze_error_active {
-                        logger.info(Some(feed.clone()), "El cálculo de Squeeze se recuperó");
+                        logger.info(Some(feed.clone()), "Squeeze calculation recovered");
                         squeeze_error_active = false;
                     }
                 }

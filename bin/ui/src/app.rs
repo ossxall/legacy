@@ -95,16 +95,16 @@ fn contains_ascii_case_insensitive(value: &str, query: &str) -> bool {
 
 fn catalog_status_message(source: &str, status: CatalogStatus) -> &'static str {
     match (source, status) {
-        ("coingecko", CatalogStatus::Loading) => "Consultando catálogo CoinGecko…",
-        ("coingecko", CatalogStatus::Ready) => "Catálogo CoinGecko disponible",
+        ("coingecko", CatalogStatus::Loading) => "Querying CoinGecko catalog…",
+        ("coingecko", CatalogStatus::Ready) => "CoinGecko catalog available",
         ("coingecko", CatalogStatus::Empty) => {
-            "Catálogo CoinGecko vacío; revisa el servicio symbols"
+            "CoinGecko catalog is empty; check the symbols service"
         }
-        (_, CatalogStatus::Loading) => "Consultando catálogo Binance…",
-        (_, CatalogStatus::Ready) => "Catálogo Binance disponible",
-        (_, CatalogStatus::Stale) => "Sin conexión; usando el último catálogo cargado",
-        (_, CatalogStatus::Empty) => "El catálogo de symbols está vacío",
-        (_, CatalogStatus::Unavailable) => "Catálogo no disponible; revisa UI_SYMBOLS_URL y symbols",
+        (_, CatalogStatus::Loading) => "Querying Binance catalog…",
+        (_, CatalogStatus::Ready) => "Binance catalog available",
+        (_, CatalogStatus::Stale) => "No connection; using the last loaded catalog",
+        (_, CatalogStatus::Empty) => "The symbols catalog is empty",
+        (_, CatalogStatus::Unavailable) => "Catalog unavailable; check UI_SYMBOLS_URL and symbols",
     }
 }
 
@@ -228,7 +228,7 @@ impl ChartApp {
     pub fn new(cc: &eframe::CreationContext<'_>, config: UiConfig) -> Self {
         theme::set_green_dark_theme(&cc.egui_ctx);
         let logger = AppLogger::new(cc.egui_ctx.clone());
-        logger.info(None, "Aplicación iniciada");
+        logger.info(None, "Application started");
         let network = NetworkRuntime::new(logger.clone(), &config, cc.egui_ctx.clone());
         let symbol_catalog = network.symbol_catalog.borrow().clone();
 
@@ -279,7 +279,7 @@ impl ChartApp {
             self.logger.info(
                 None,
                 format!(
-                    "Source inicial {previous_source} ya no está disponible en /symbols; seleccionado {source}"
+                    "Initial source {previous_source} is no longer available in /symbols; selected {source}"
                 ),
             );
         }
@@ -314,11 +314,11 @@ impl ChartApp {
             self.logger.info(
                 None,
                 format!(
-                    "Símbolo inicial {previous} ({}) no está en el catálogo {}; seleccionado {} ({})",
-                    previous_provider.as_deref().unwrap_or("sin provider_id"),
+                    "Initial symbol {previous} ({}) is not in the {} catalog; selected {} ({})",
+                    previous_provider.as_deref().unwrap_or("without provider_id"),
                     self.initial_source,
                     choice.symbol,
-                    choice.provider_id.as_deref().unwrap_or("sin provider_id")
+                    choice.provider_id.as_deref().unwrap_or("without provider_id")
                 ),
             );
         }
@@ -364,7 +364,7 @@ impl ChartApp {
                                     }
                                     if source != "twelvedata" {
                                         ui.label(
-                                            RichText::new(format!("{} símbolos", choices.len()))
+                                            RichText::new(format!("{} symbols", choices.len()))
                                                 .small()
                                                 .color(MUTED),
                                         );
@@ -372,7 +372,7 @@ impl ChartApp {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.add_symbol_filter)
                                             .desired_width(220.0)
-                                            .hint_text("Filtrar símbolo"),
+                                            .hint_text("Filter symbol"),
                                     );
                                     let query = self.add_symbol_filter.trim();
                                     let mut matching_symbols = 0;
@@ -413,22 +413,22 @@ impl ChartApp {
                                         });
                                     if matching_symbols == 0 {
                                         ui.label(
-                                            RichText::new("Sin coincidencias").small().color(MUTED),
+                                            RichText::new("No matches").small().color(MUTED),
                                         );
                                     }
                                 });
                         }
                     })
                     .response
-                    .on_hover_text("Añadir source, símbolo y temporalidad");
+                    .on_hover_text("Add source, symbol, and timeframe");
                     if ui
                         .selectable_label(self.info_bar_visible, "Info")
-                        .on_hover_text("Mostrar u ocultar la barra de información")
+                        .on_hover_text("Show or hide the information bar")
                         .clicked()
                     {
                         toggle_info_bar = true;
                     }
-                    if ui.button("Logs").on_hover_text("Estado y logs").clicked() {
+                    if ui.button("Logs").on_hover_text("Status and logs").clicked() {
                         self.logs_open = true;
                         self.logger.set_dialog_open(true);
                     }
@@ -463,7 +463,7 @@ impl ChartApp {
 
                                     if ui
                                         .small_button("×")
-                                        .on_hover_text("Cerrar pestaña")
+                                        .on_hover_text("Close tab")
                                         .clicked()
                                     {
                                         close_tab = Some(index);
@@ -482,9 +482,9 @@ impl ChartApp {
                 .get(self.active_tab)
                 .map(|tab| feed_label(&tab.key));
             let message = if self.info_bar_visible {
-                "Barra de información activada"
+                "Information bar enabled"
             } else {
-                "Barra de información ocultada para ampliar el espacio de los charts"
+                "Information bar hidden to expand the chart area"
             };
             self.logger.info(feed, message);
         }
@@ -579,7 +579,7 @@ impl ChartApp {
 
         self.logger.info(
             Some(feed_label(&key)),
-            "Tab abierta; solicitando history y suscripción live",
+            "Tab opened; requesting history and live subscription",
         );
         if key.source == "coingecko"
             && let (Some(network), Some(pool_address)) = (&key.network, &key.pool_address)
@@ -587,7 +587,7 @@ impl ChartApp {
             self.logger.info(
                 Some(feed_label(&key)),
                 format!(
-                    "Pool CoinGecko {network}:{pool_address} asociado al source-symbol para history y live"
+                    "CoinGecko pool {network}:{pool_address} associated with the source-symbol for history and live"
                 ),
             );
         }
@@ -748,7 +748,7 @@ impl ChartApp {
         self.bar_close_audio.remove_feed(tab.feed_id);
         self.logger.info(
             Some(feed_label(&tab.key)),
-            "Tab cerrada; cancelando feed y cálculo",
+            "Tab closed; canceling feed and calculation",
         );
         let _ = self.network.sender.send(NetworkCommand::CloseFeed {
             feed_id: tab.feed_id,
@@ -783,7 +783,7 @@ impl ChartApp {
             let feed = feed_label(&self.tabs[tab_index].key);
             self.logger.warning(
                 Some(feed),
-                format!("No se puede añadir {kind:?}: máximo de {MAX_CHARTS} Charts por pestaña"),
+                format!("Cannot add {kind:?}: maximum of {MAX_CHARTS} Charts per tab"),
             );
             return;
         }
@@ -799,7 +799,7 @@ impl ChartApp {
         self.update_chart_requests(feed_id);
         self.logger.info(
             Some(feed),
-            format!("Chart añadido a esta pestaña: {kind:?}"),
+            format!("Chart added to this tab: {kind:?}"),
         );
     }
 
@@ -815,7 +815,7 @@ impl ChartApp {
         tab.active_chart_page = page;
         self.logger.info(
             Some(feed_label(&tab.key)),
-            format!("Página de Charts cambiada a {} / {page_count}", page + 1),
+            format!("Chart page changed to {} / {page_count}", page + 1),
         );
     }
 
@@ -859,7 +859,7 @@ impl ChartApp {
         self.logger.info(
             Some(feed_label(&tab.key)),
             format!(
-                "Solicitando hasta {} Bars de history",
+                "Requesting up to {} Bars of history",
                 tab.requested_history
             ),
         );
@@ -883,7 +883,7 @@ impl ChartApp {
         self.update_chart_requests(feed_id);
         self.logger.info(
             Some(feed),
-            "Chart cerrado en esta pestaña; cálculo actualizado",
+            "Chart closed in this tab; calculation updated",
         );
     }
 
@@ -896,15 +896,15 @@ impl ChartApp {
         let logger = self.logger.clone();
         let entries = logger.snapshot();
         let mut clear = false;
-        egui::Window::new("Estado y logs")
+        egui::Window::new("Status and logs")
             .id(egui::Id::unique("ui-app-logs"))
             .open(&mut self.logs_open)
             .default_size([820.0, 420.0])
             .resizable(true)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(format!("{} entradas · límite {}", entries.len(), 500));
-                    if ui.button("Limpiar").clicked() {
+                    ui.label(format!("{} entries · limit {}", entries.len(), 500));
+                    if ui.button("Clear").clicked() {
                         clear = true;
                     }
                 });
@@ -952,7 +952,7 @@ impl ChartApp {
         self.stop_loss_open = true;
         self.stop_loss_copied_price = None;
         self.logger
-            .info(Some(feed_label(&tab.key)), "Diálogo de Stop Loss abierto");
+            .info(Some(feed_label(&tab.key)), "Stop Loss dialog opened");
     }
 
     fn show_initial_market_dialog(&mut self, ctx: &egui::Context) {
@@ -964,9 +964,9 @@ impl ChartApp {
         let mut selected_market = None;
         egui::Modal::new(egui::Id::unique("ui-initial-market-dialog")).show(ctx, |ui| {
             ui.set_min_width(340.0);
-            ui.heading(RichText::new("Selecciona el mercado").color(TEXT));
+            ui.heading(RichText::new("Select the market").color(TEXT));
             ui.label(
-                RichText::new("Elige source, símbolo y timeframe para cargar el primer chart.")
+                RichText::new("Choose source, symbol, and timeframe to load the first chart.")
                     .color(MUTED),
             );
             ui.add_space(8.0);
@@ -1019,7 +1019,7 @@ impl ChartApp {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.initial_symbol_filter)
                                 .desired_width(220.0)
-                                .hint_text("Filtrar símbolo"),
+                                .hint_text("Filter symbol"),
                         );
                     }
                     let query = self.initial_symbol_filter.trim();
@@ -1085,7 +1085,7 @@ impl ChartApp {
                         )
                     })));
             if ui
-                .add_enabled(can_load, egui::Button::new("Cargar chart"))
+                .add_enabled(can_load, egui::Button::new("Load chart"))
                 .clicked()
             {
                 selected_market = Some((
@@ -1107,7 +1107,7 @@ impl ChartApp {
             self.initial_setup_open = false;
             self.logger.info(
                 Some(feed_label(&key)),
-                "Selección inicial de mercado confirmada",
+                "Initial market selection confirmed",
             );
             self.open_tab(source, symbol, provider_id, timeframe);
         }
@@ -1141,16 +1141,16 @@ impl ChartApp {
         let response =
             egui::Modal::new(egui::Id::unique("ui-stop-loss-dialog")).show(ctx, |ui| {
                 ui.set_min_width(340.0);
-                ui.heading(RichText::new("Calculadora de Stop Loss").color(TEXT));
+                ui.heading(RichText::new("Stop Loss calculator").color(TEXT));
                 ui.add_space(8.0);
 
                 if let Some((_, symbol, timeframe, Some(current_price))) = &active_feed {
                     ui.label(
-                        RichText::new(format!("{symbol} · {timeframe} · Bar live")).color(MUTED),
+                        RichText::new(format!("{symbol} · {timeframe} · Live Bar")).color(MUTED),
                     );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Precio actual").color(MUTED));
+                        ui.label(RichText::new("Current price").color(MUTED));
                         ui.label(
                             RichText::new(format_market_price(*current_price))
                                 .monospace()
@@ -1159,7 +1159,7 @@ impl ChartApp {
                         );
                     });
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Distancia Stop Loss").color(MUTED));
+                        ui.label(RichText::new("Stop Loss distance").color(MUTED));
                         ui.add(
                             egui::DragValue::new(stop_loss_percent)
                                 .range(0..=100)
@@ -1176,7 +1176,7 @@ impl ChartApp {
                         {
                             let formatted_price = format_market_price(stop_price);
                             ui.label(
-                                RichText::new(format!("Precio Stop Loss ({direction})"))
+                                RichText::new(format!("Stop Loss price ({direction})"))
                                     .color(MUTED),
                             );
                             ui.horizontal(|ui| {
@@ -1187,19 +1187,19 @@ impl ChartApp {
                                         .strong()
                                         .color(Color32::RED),
                                 );
-                                if ui.button(format!("Copiar {direction}")).clicked() {
+                                if ui.button(format!("Copy {direction}")).clicked() {
                                     copied_price = Some(formatted_price.clone());
                                 }
                             });
                             let description = if direction == "long" {
-                                "Calculado por debajo del precio actual."
+                                "Calculated below the current price."
                             } else {
-                                "Calculado por encima del precio actual."
+                                "Calculated above the current price."
                             };
                             ui.label(RichText::new(description).small().color(MUTED));
                             if previous_copied_price.as_deref() == Some(formatted_price.as_str()) {
                                 ui.label(
-                                    RichText::new("Precio copiado al portapapeles")
+                                    RichText::new("Price copied to clipboard")
                                         .small()
                                         .color(LIME),
                                 );
@@ -1210,14 +1210,14 @@ impl ChartApp {
                 } else {
                     ui.label(
                         RichText::new(
-                            "No hay una Bar live disponible para calcular el precio actual.",
+                            "No live Bar is available to calculate the current price.",
                         )
                         .color(MUTED),
                     );
                 }
 
                 ui.add_space(12.0);
-                if ui.button("Cerrar").clicked() {
+                if ui.button("Close").clicked() {
                     close_dialog = true;
                 }
             });
@@ -1228,7 +1228,7 @@ impl ChartApp {
             if let Some((feed, _, _, _)) = active_feed {
                 self.logger.info(
                     Some(feed),
-                    format!("Precio Stop Loss {price} copiado al portapapeles"),
+                    format!("Stop Loss price {price} copied to clipboard"),
                 );
             }
         }
@@ -1247,10 +1247,10 @@ impl ChartApp {
         let snapshot = tab.snapshot_rx.borrow().clone();
         let last = snapshot.bars.last();
         let status_text = match &snapshot.status {
-            FeedStatus::Loading => "Cargando".to_string(),
-            FeedStatus::Connecting => "Conectando".to_string(),
-            FeedStatus::Live => "En vivo".to_string(),
-            FeedStatus::Disconnected => "Reconectando".to_string(),
+            FeedStatus::Loading => "Loading".to_string(),
+            FeedStatus::Connecting => "Connecting".to_string(),
+            FeedStatus::Live => "Live".to_string(),
+            FeedStatus::Disconnected => "Reconnecting".to_string(),
             FeedStatus::Error(error) => format!("Error: {error}"),
         };
 
@@ -1276,7 +1276,7 @@ impl ChartApp {
                             .small(),
                     );
                     ui.label(
-                        RichText::new(format!("{} velas OHLCV", snapshot.bars.len()))
+                        RichText::new(format!("{} OHLCV candles", snapshot.bars.len()))
                             .color(MUTED)
                             .small(),
                     );
@@ -1328,7 +1328,7 @@ impl ChartApp {
 
         ui.horizontal(|ui| {
             let can_add_chart = tab.charts.len() < MAX_CHARTS;
-            ui.menu_button("Añadir Chart", |ui| {
+            ui.menu_button("Add Chart", |ui| {
                 for kind in ChartKind::ALL {
                     if ui
                         .add_enabled(can_add_chart, egui::Button::new(kind.menu_label()))
@@ -1343,7 +1343,7 @@ impl ChartApp {
                 if !can_add_chart {
                     ui.separator();
                     ui.label(
-                        RichText::new("Límite de 8 Charts por pestaña")
+                        RichText::new("Limit of 8 Charts per tab")
                             .small()
                             .color(MUTED),
                     );
@@ -1352,9 +1352,9 @@ impl ChartApp {
             if ui
                 .add_enabled(
                     tab.requested_history < crate::market::MAX_HISTORY_LIMIT,
-                    egui::Button::new("Cargar 50 velas más"),
+                    egui::Button::new("Load 50 more candles"),
                 )
-                .on_hover_text("El feed admite hasta 1.500 velas por consulta")
+                .on_hover_text("The feed supports up to 1,500 candles per request")
                 .clicked()
             {
                 *action = Some(TabAction::LoadMoreHistory);
@@ -1370,7 +1370,7 @@ impl ChartApp {
                     tab.active_chart_page > 0,
                     egui::Button::new("‹").small(),
                 )
-                .on_hover_text("Página anterior")
+                .on_hover_text("Previous page")
                 .clicked()
             {
                 *action = Some(TabAction::SetChartPage {
@@ -1380,7 +1380,7 @@ impl ChartApp {
             }
             ui.label(
                 RichText::new(format!(
-                    "Página {} / {page_count}",
+                    "Page {} / {page_count}",
                     tab.active_chart_page + 1
                 ))
                 .small()
@@ -1391,7 +1391,7 @@ impl ChartApp {
                     tab.active_chart_page + 1 < page_count,
                     egui::Button::new("›").small(),
                 )
-                .on_hover_text("Página siguiente")
+                .on_hover_text("Next page")
                 .clicked()
             {
                 *action = Some(TabAction::SetChartPage {
@@ -1424,15 +1424,15 @@ impl ChartApp {
                     );
                     if let Some(seconds) = countdown {
                         response.on_hover_text(
-                            "Tiempo restante según el timestamp de la última Bar y el timeframe de esta tab.",
+                            "Time remaining based on the last Bar timestamp and this tab's timeframe.",
                         );
                         if seconds > 0 {
                             ui.ctx().request_repaint_after(Duration::from_secs(1));
                         }
                     } else {
-                        response.on_hover_text("Esperando la última Bar.");
+                        response.on_hover_text("Waiting for the last Bar.");
                     }
-                    ui.label(RichText::new("Cierre Bar").color(MUTED).small());
+                    ui.label(RichText::new("Bar close").color(MUTED).small());
                 },
             );
         });
@@ -1470,10 +1470,10 @@ impl eframe::App for ChartApp {
                 } else {
                     ui.add_space(48.0);
                     ui.vertical_centered(|ui| {
-                        ui.heading(RichText::new("Sin gráficos abiertos").color(TEXT));
+                        ui.heading(RichText::new("No charts open").color(TEXT));
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new("Usa «+» para elegir source, símbolo y timeframe.")
+                            RichText::new("Use «+» to choose source, symbol, and timeframe.")
                                 .color(MUTED),
                         );
                     });
@@ -2134,7 +2134,7 @@ mod tests {
 
         assert!(
             catalog_status_message("coingecko", catalog.status_for_source("coingecko"))
-                .contains("Consultando")
+                .contains("Querying")
         );
     }
 

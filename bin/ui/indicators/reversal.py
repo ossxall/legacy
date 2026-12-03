@@ -2,7 +2,7 @@
 import math
 
 
-# Valores por defecto del indicador.
+# Default indicator values.
 ENVELOPE_LEN = 55
 ENVELOPE_MULTIPLIER = 4.0
 TRAP_WINDOW = 10
@@ -15,7 +15,7 @@ MAX_TRADES = 500
 
 
 def _ema(values, length):
-    """EMA con inicialización en el primer dato, como ta.ema."""
+    """EMA initialized with the first data point, like ta.ema."""
     result = [None] * len(values)
     alpha = 2.0 / (length + 1)
     previous = None
@@ -26,7 +26,7 @@ def _ema(values, length):
 
 
 def _rma(values, length):
-    """RMA de Wilder (SMA inicial y luego suavizado de Wilder)."""
+    """Wilder's RMA (initial SMA, then Wilder smoothing)."""
     result = [None] * len(values)
     seed = []
     previous = None
@@ -52,7 +52,7 @@ def calculate_indicators(
     stop_atr_len=STOP_ATR_LEN,
     stop_multiplier=STOP_MULTIPLIER,
 ):
-    """Calcula bandas, ATR de stop, RSI y EMAs según las fórmulas."""
+    """Calculate bands, stop ATR, RSI, and EMAs using the formulas."""
     closes = [candle["close"] for candle in candles]
     true_ranges = []
     gains = [None]
@@ -127,7 +127,7 @@ def calculate_indicators(
 
 
 def simulate_trades(rows, max_lookback=MAX_LOOKBACK, max_trades=MAX_TRADES):
-    """Replica entradas, stops, objetivos y contadores de probabilidad."""
+    """Replicate entries, stops, targets, and probability counters."""
     bull_total = [0] * 11
     bull_wins = [0] * 11
     bear_total = [0] * 11
@@ -189,7 +189,7 @@ def simulate_trades(rows, max_lookback=MAX_LOOKBACK, max_trades=MAX_TRADES):
         if row["bull_trap"] or row["bear_trap"]:
             last_signal_bar = index
 
-        #  calcula este permiso una vez al inicio de cada vela.
+        #  compute this allowance once at the start of each candle.
         allowed_by_limits = (
             len(rows) - 1 - index <= max_lookback and total_entries < max_trades
         )
@@ -204,7 +204,7 @@ def simulate_trades(rows, max_lookback=MAX_LOOKBACK, max_trades=MAX_TRADES):
             )
             open_trade("bull", index, row, bucket, probability)
 
-        # En, los cierres se habilitan cuando bar_index-last_signal_bar > 1.
+        # Closes are enabled when bar_index-last_signal_bar > 1.
         bull_trade = active["bull"]
         if bull_trade is not None and index - last_signal_bar > 1:
             if bull_trade["target"] is not None and row["high"] >= bull_trade["target"]:
@@ -278,7 +278,7 @@ def simulate_trades(rows, max_lookback=MAX_LOOKBACK, max_trades=MAX_TRADES):
 
 
 def find_traps(rows, trap_window=TRAP_WINDOW, signal_gap=SIGNAL_GAP):
-    """Replica trampas y cooldown; la ventana cuenta cierres consecutivos fuera."""
+    """Replicate traps and cooldown; the window counts consecutive closes outside."""
     above_count = 0
     below_count = 0
     last_signal_bar = -1000
@@ -311,7 +311,7 @@ def find_traps(rows, trap_window=TRAP_WINDOW, signal_gap=SIGNAL_GAP):
                 elif previous_close < lower and below_count <= trap_window:
                     raw_bull = True
 
-        # Los contadores se actualizan después de comprobar [1], .
+        # Counters are updated after checking [1].
         above_count = (
             above_count + 1 if upper is not None and row["close"] > upper else 0
         )

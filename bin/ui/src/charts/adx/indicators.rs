@@ -55,7 +55,7 @@ fn calculate_samples(samples: &[(f64, f64, f64, f64)]) -> Result<Vec<AdxPoint>, 
             || !sample.3.is_finite()
             || sample.1 < sample.2
     }) {
-        return Err("ADX necesita timestamps y precios OHLC finitos, con high >= low".to_owned());
+        return Err("ADX needs finite timestamps and OHLC prices, with high >= low".to_owned());
     }
 
     let period = PERIOD as usize;

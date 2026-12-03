@@ -1,1 +1,1 @@
-"""Indicadores técnicos disponibles para los scripts legacy."""
+"""Technical indicators available to the legacy scripts."""

@@ -1,4 +1,4 @@
-"""Cálculo del Squeeze Momentum Indicator del script legacy."""
+"""Squeeze Momentum Indicator calculation from the legacy script."""
 
 import math
 
@@ -14,20 +14,20 @@ DIVERGENCE_PIVOT_RIGHT = 2
 
 def _validate_period(value, name):
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{name} debe ser un entero")
+        raise ValueError(f"{name} must be an integer")
     if value < 1:
-        raise ValueError(f"{name} debe ser mayor o igual a 1")
+        raise ValueError(f"{name} must be greater than or equal to 1")
 
 
 def _validate_multiplier(value, name):
     if isinstance(value, bool):
-        raise ValueError(f"{name} debe ser un número finito")
+        raise ValueError(f"{name} must be a finite number")
     try:
         value = float(value)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} debe ser un número finito") from exc
+        raise ValueError(f"{name} must be a finite number") from exc
     if not math.isfinite(value):
-        raise ValueError(f"{name} debe ser un número finito")
+        raise ValueError(f"{name} must be a finite number")
     return value
 
 
@@ -41,7 +41,7 @@ def _sma(values, length):
 
 
 def _stdev(values, length):
-    """Desviación estándar poblacional, como ``stdev`` por defecto."""
+    """Population standard deviation, like ``stdev`` by default."""
     result = [None] * len(values)
     for index in range(length - 1, len(values)):
         window = values[index - length + 1 : index + 1]
@@ -61,7 +61,7 @@ def _rolling_extreme(values, length, operation):
 
 
 def _linreg(values, length):
-    """``linreg(values, length, 0)``: valor de regresión al extremo."""
+    """``linreg(values, length, 0)``: regression value at the endpoint."""
     result = [None] * len(values)
     if length == 1:
         return list(values)
@@ -82,7 +82,7 @@ def _linreg(values, length):
 
 
 def _mark_divergences(rows, pivot_left, pivot_right):
-    """Marca divergencias regulares entre el precio y los pivotes del momentum."""
+    """Mark regular divergences between price and momentum pivots."""
     for row in rows:
         row.update(
             {
@@ -106,12 +106,12 @@ def _mark_divergences(rows, pivot_left, pivot_right):
         left_values = [row["val"] for row in rows[window_start:index]]
         right_values = [row["val"] for row in rows[index + 1 : window_end]]
 
-        # En empates se conserva el primer punto de la meseta.
+        # On ties, the first point of the plateau is kept.
         is_pivot_low = value < min(left_values) and value <= min(right_values)
         is_pivot_high = value > max(left_values) and value >= max(right_values)
 
         if is_pivot_low:
-            # Compara precio y momentum en la misma vela del pivote.
+            # Compare price and momentum on the same pivot candle.
             price_low = rows[index]["low"]
             if (
                 previous_low is not None
@@ -144,12 +144,12 @@ def calculate_indicators(
     pivot_left=DIVERGENCE_PIVOT_LEFT,
     pivot_right=DIVERGENCE_PIVOT_RIGHT,
 ):
-    """Añade bandas BB/KC, momentum y divergencias a velas OHLC.
+    """Add BB/KC bands, momentum, and divergences to OHLC candles.
 
-    ``mult`` controla la desviación de Bollinger y ``mult_kc`` la anchura del
-    canal Keltner. Los pivotes se confirman ``pivot_right`` velas después y la
-    divergencia se marca en la vela del pivote, comparando precio y momentum
-    sobre esa misma vela.
+    ``mult`` controls the Bollinger deviation and ``mult_kc`` the Keltner
+    channel width. Pivots are confirmed ``pivot_right`` candles later, and the
+    divergence is marked on the pivot candle, comparing price and momentum
+    on that same candle.
     """
     _validate_period(length, "length")
     _validate_period(length_kc, "length_kc")
@@ -158,7 +158,7 @@ def calculate_indicators(
     _validate_multiplier(mult, "mult")
     mult_kc = _validate_multiplier(mult_kc, "mult_kc")
     if not isinstance(use_true_range, bool):
-        raise ValueError("use_true_range debe ser booleano")
+        raise ValueError("use_true_range must be a boolean")
 
     rows = []
     closes = []
@@ -170,9 +170,9 @@ def calculate_indicators(
             high = float(candle["high"])
             low = float(candle["low"])
         except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError(f"vela {index}: se requieren high, low y close numéricos") from exc
+            raise ValueError(f"candle {index}: numeric high, low, and close are required") from exc
         if not all(math.isfinite(value) for value in (close, high, low)):
-            raise ValueError(f"vela {index}: high, low y close deben ser finitos")
+            raise ValueError(f"candle {index}: high, low, and close must be finite")
         closes.append(close)
         highs.append(high)
         lows.append(low)
@@ -311,7 +311,7 @@ def calculate_squeeze(
     pivot_left=DIVERGENCE_PIVOT_LEFT,
     pivot_right=DIVERGENCE_PIVOT_RIGHT,
 ):
-    """Nombre explícito alternativo para :func:`calculate_indicators`."""
+    """Explicit alternative name for :func:`calculate_indicators`."""
     return calculate_indicators(
         candles,
         length=length,

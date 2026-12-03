@@ -51,7 +51,7 @@ pub fn show(
     if let Some(error) = &data.error {
         ui.colored_label(
             BEARISH_COLOR,
-            format!("No se pudo calcular Squeeze: {error}"),
+            format!("Could not calculate Squeeze: {error}"),
         );
         return;
     }
@@ -60,7 +60,7 @@ pub fn show(
     if data.points.iter().all(|point| point.value.is_none()) {
         ui.label(
             egui::RichText::new(format!(
-                "Calentando momentum: {} / {} barras",
+                "Warming up momentum: {} / {} bars",
                 bars.len().min(MOMENTUM_WARMUP_BARS),
                 MOMENTUM_WARMUP_BARS
             ))
@@ -126,7 +126,7 @@ pub fn show(
         .allow_boxed_zoom(false)
         .show(ui, |plot_ui| {
             plot_ui.hline(
-                HLine::new("Cero", 0.0)
+                HLine::new("Zero", 0.0)
                     .color(GRID)
                     .width(0.75)
                     .allow_hover(false),
@@ -138,9 +138,9 @@ pub fn show(
                         .allow_hover(false),
                 );
             }
-            add_state_points(plot_ui, "Sin squeeze", no_squeeze, NO_SQUEEZE_COLOR);
-            add_state_points(plot_ui, "Squeeze activo", squeeze_on, SQUEEZE_ON_COLOR);
-            add_state_points(plot_ui, "Squeeze liberado", squeeze_off, SQUEEZE_OFF_COLOR);
+            add_state_points(plot_ui, "No squeeze", no_squeeze, NO_SQUEEZE_COLOR);
+            add_state_points(plot_ui, "Squeeze active", squeeze_on, SQUEEZE_ON_COLOR);
+            add_state_points(plot_ui, "Squeeze released", squeeze_off, SQUEEZE_OFF_COLOR);
             add_divergences(plot_ui, &data.points);
             plot_ui.response().hover_pos()
         });
@@ -182,12 +182,12 @@ fn show_latest_values(ui: &mut egui::Ui, data: &SqueezeIndicatorData) {
         }
         ui.separator();
         ui.label(
-            egui::RichText::new("Divergencia alcista")
+            egui::RichText::new("Bullish divergence")
                 .color(LIME)
                 .small(),
         );
         ui.label(
-            egui::RichText::new("Divergencia bajista")
+            egui::RichText::new("Bearish divergence")
                 .color(BEARISH_COLOR)
                 .small(),
         );
@@ -227,7 +227,7 @@ fn add_divergences(plot_ui: &mut egui_plot::PlotUi<'_>, points: &[SqueezePoint])
         if let Some(from) = point.bullish_divergence_from {
             plot_ui.line(
                 Line::new(
-                    "Divergencia alcista",
+                    "Bullish divergence",
                     PlotPoints::from(vec![from, [point.time, value]]),
                 )
                 .id(("squeeze-bullish-divergence", index))
@@ -239,7 +239,7 @@ fn add_divergences(plot_ui: &mut egui_plot::PlotUi<'_>, points: &[SqueezePoint])
         if let Some(from) = point.bearish_divergence_from {
             plot_ui.line(
                 Line::new(
-                    "Divergencia bajista",
+                    "Bearish divergence",
                     PlotPoints::from(vec![from, [point.time, value]]),
                 )
                 .id(("squeeze-bearish-divergence", index))
@@ -262,8 +262,8 @@ fn momentum_color(color: SqueezeMomentumColor) -> Color32 {
 
 fn state_label(state: SqueezeState) -> (&'static str, Color32) {
     match state {
-        SqueezeState::NoSqueeze => ("Sin squeeze", NO_SQUEEZE_COLOR),
-        SqueezeState::On => ("Squeeze activo", SQUEEZE_ON_COLOR),
-        SqueezeState::Off => ("Squeeze liberado", SQUEEZE_OFF_COLOR),
+        SqueezeState::NoSqueeze => ("No squeeze", NO_SQUEEZE_COLOR),
+        SqueezeState::On => ("Squeeze active", SQUEEZE_ON_COLOR),
+        SqueezeState::Off => ("Squeeze released", SQUEEZE_OFF_COLOR),
     }
 }

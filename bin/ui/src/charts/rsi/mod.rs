@@ -8,7 +8,7 @@ use crate::{
 const RSI_PERIOD: u64 = super::main::RSI_PERIOD;
 const WARMUP_BARS: u64 = RSI_PERIOD + 1;
 
-pub(super) const TITLE: &str = "RSI · FUERZA RELATIVA";
+pub(super) const TITLE: &str = "RSI · RELATIVE STRENGTH";
 pub(super) const MENU_LABEL: &str = "RSI";
 
 pub(super) use render::show;

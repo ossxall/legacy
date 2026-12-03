@@ -321,7 +321,7 @@ fn apply_input(
             let response: Value = match serde_json::from_slice(&bytes) {
                 Ok(response) => response,
                 Err(error) => {
-                    let message = format!("JSON de history inválido: {error}");
+                    let message = format!("Invalid history JSON: {error}");
                     logger.error(Some(feed_label(feed_key)), message.clone());
                     *history_error = Some(message);
                     return true;
@@ -333,7 +333,7 @@ fn apply_input(
                 return true;
             }
             let Some(candles) = response.get("candles").and_then(Value::as_array) else {
-                let message = "La respuesta de history no contiene candles".to_owned();
+                let message = "The history response does not contain candles".to_owned();
                 logger.error(Some(feed_label(feed_key)), message.clone());
                 *history_error = Some(message);
                 return true;
@@ -351,7 +351,7 @@ fn apply_input(
             logger.info(
                 Some(feed_label(feed_key)),
                 format!(
-                    "History OHLCV procesado: {parsed}/{received} velas válidas ({} almacenadas)",
+                    "OHLCV history processed: {parsed}/{received} valid candles ({} stored)",
                     bars.len()
                 ),
             );
@@ -365,7 +365,7 @@ fn apply_input(
             let event: Value = match serde_json::from_str(&payload) {
                 Ok(event) => event,
                 Err(error) => {
-                    *status = FeedStatus::Error(format!("Mensaje live inválido: {error}"));
+                    *status = FeedStatus::Error(format!("Invalid live message: {error}"));
                     return true;
                 }
             };
@@ -379,7 +379,7 @@ fn apply_input(
                         .get("error")
                         .or_else(|| event.get("message"))
                         .and_then(Value::as_str)
-                        .unwrap_or("Error en el WebSocket del feed")
+                        .unwrap_or("Error in the feed WebSocket")
                         .to_owned(),
                 );
                 return true;
