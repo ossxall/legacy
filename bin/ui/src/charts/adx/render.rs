@@ -20,7 +20,7 @@ const REVERSAL_COLOR: Color32 = Color32::from_rgb(255, 215, 0);
 const INITIAL_VISIBLE_BARS: usize = 200;
 const ADX_FIRST_BAR: usize = (2 * PERIOD - 1) as usize;
 const WEAK_TREND_LEVEL: f64 = 20.0;
-const DEFAULT_CURVATURE_SAMPLES: usize = 5;
+const DEFAULT_CURVATURE_SAMPLES: usize = 4;
 const MIN_CURVATURE_SAMPLES: usize = 3;
 const MAX_CURVATURE_SAMPLES: usize = 100;
 const FULL_CURVATURE_HEAT_ADX_POINTS: f64 = 5.0;
@@ -565,7 +565,7 @@ mod tests {
                 show_plus_di: false,
                 show_minus_di: false,
                 key_level: 23.0,
-                curvature_samples: 5,
+                curvature_samples: 4,
             }
         );
     }
