@@ -6,3 +6,7 @@
 !bin/feed/Dockerfile
 !bin/feed/src/
 !bin/feed/src/**
+!bin/symbols/
+!bin/symbols/Dockerfile
+!bin/symbols/service.py
+!bin/symbols/server.py

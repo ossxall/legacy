@@ -5,6 +5,7 @@ mod charts;
 mod config;
 mod market;
 mod network;
+mod symbol_catalog;
 mod theme;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

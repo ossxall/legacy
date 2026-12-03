@@ -22,6 +22,7 @@ use crate::{
         FeedStatus, spawn_calculation_worker,
     },
     network::{NetworkCommand, NetworkRuntime},
+    symbol_catalog::{CatalogStatus, SymbolCatalog},
     theme::{self, BACKGROUND, LIME, MUTED, PANEL, TEXT},
 };
 
@@ -50,17 +51,35 @@ const CHARTS_ON_FIRST_PAGE: usize = 2;
 const MAIN_TO_SQUEEZE_HEIGHT_RATIO: f32 = 2.0;
 const MAX_CHART_PAGES: usize = 3;
 const MAX_CHARTS: usize = 8;
-const SOURCE_OPTIONS: [(&str, &str); 2] = [("Binance", "binance"), ("Twelve Data", "twelvedata")];
-const BINANCE_SYMBOLS: [&str; 4] = ["BTCUSDT", "ETHUSDT", "ADAUSDT", "SOLUSDT"];
+const SOURCE_OPTIONS: [(&str, &str); 3] = [
+    ("Binance", "binance"),
+    ("CoinGecko", "coingecko"),
+    ("Twelve Data", "twelvedata"),
+];
 const TWELVEDATA_SYMBOLS: [&str; 1] = ["EUR/USD"];
 const TIMEFRAME_OPTIONS: [&str; 14] = [
     "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w",
 ];
 
-fn symbols_for_source(source: &str) -> &'static [&'static str] {
+fn symbols_for_source<'a>(source: &str, catalog: &'a SymbolCatalog) -> Vec<&'a str> {
     match source {
-        "twelvedata" => &TWELVEDATA_SYMBOLS,
-        _ => &BINANCE_SYMBOLS,
+        "binance" | "coingecko" => catalog
+            .for_source(source)
+            .map(|catalog| catalog.symbols.iter().map(String::as_str).collect())
+            .unwrap_or_default(),
+        "twelvedata" => TWELVEDATA_SYMBOLS.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+fn catalog_status_message(source: &str, status: CatalogStatus) -> &'static str {
+    match (source, status) {
+        ("coingecko", CatalogStatus::Loading) => "Consultando catálogo CoinGecko…",
+        ("coingecko", CatalogStatus::Ready) => "Catálogo CoinGecko disponible",
+        (_, CatalogStatus::Loading) => "Consultando catálogo Binance…",
+        (_, CatalogStatus::Ready) => "Catálogo Binance disponible",
+        (_, CatalogStatus::Stale) => "Sin conexión; usando el último catálogo cargado",
+        (_, CatalogStatus::Unavailable) => "Catálogo no disponible; revisa UI_SYMBOLS_URL y symbols",
     }
 }
 
@@ -91,7 +110,10 @@ pub struct ChartApp {
     initial_setup_open: bool,
     initial_source: String,
     initial_symbol: String,
+    initial_symbol_filter: String,
+    add_symbol_filter: String,
     initial_timeframe: String,
+    symbol_catalog: SymbolCatalog,
 }
 
 #[derive(Clone, Copy)]
@@ -108,7 +130,8 @@ impl ChartApp {
         theme::set_green_dark_theme(&cc.egui_ctx);
         let logger = AppLogger::new(cc.egui_ctx.clone());
         logger.info(None, "Aplicación iniciada");
-        let network = NetworkRuntime::new(logger.clone(), &config);
+        let network = NetworkRuntime::new(logger.clone(), &config, cc.egui_ctx.clone());
+        let symbol_catalog = network.symbol_catalog.borrow().clone();
 
         Self {
             tabs: Vec::new(),
@@ -130,7 +153,41 @@ impl ChartApp {
             initial_setup_open: true,
             initial_source: "binance".to_string(),
             initial_symbol: config.symbol,
+            initial_symbol_filter: String::new(),
+            add_symbol_filter: String::new(),
             initial_timeframe: "1m".to_string(),
+            symbol_catalog,
+        }
+    }
+
+    fn sync_symbol_catalog(&mut self) {
+        let catalog = self.network.symbol_catalog.borrow_and_update().clone();
+        if catalog == self.symbol_catalog {
+            return;
+        }
+
+        self.symbol_catalog = catalog;
+        let Some(source_catalog) = self.symbol_catalog.for_source(&self.initial_source) else {
+            return;
+        };
+        if source_catalog.symbols.is_empty()
+            || source_catalog
+                .symbols
+                .iter()
+                .any(|symbol| symbol == &self.initial_symbol)
+        {
+            return;
+        }
+
+        if let Some(symbol) = source_catalog.symbols.first() {
+            let previous = std::mem::replace(&mut self.initial_symbol, symbol.clone());
+            self.logger.info(
+                None,
+                format!(
+                    "Símbolo inicial {previous} no está en el catálogo {}; seleccionado {symbol}",
+                    self.initial_source
+                ),
+            );
         }
     }
 
@@ -139,6 +196,7 @@ impl ChartApp {
         let mut close_tab = None;
         let mut add_tab = None;
         let mut toggle_info_bar = false;
+        let symbol_catalog = self.symbol_catalog.clone();
 
         egui::Frame::new()
             .fill(PANEL)
@@ -149,18 +207,57 @@ impl ChartApp {
                         ui.set_min_width(150.0);
                         for (source_label, source) in SOURCE_OPTIONS {
                             ui.menu_button(source_label, |ui| {
-                                for symbol in symbols_for_source(source) {
-                                    ui.menu_button(*symbol, |ui| {
-                                        for timeframe in TIMEFRAME_OPTIONS {
-                                            if ui.button(timeframe).clicked() {
-                                                add_tab = Some((
-                                                    source.to_string(),
-                                                    (*symbol).to_string(),
-                                                    timeframe.to_string(),
-                                                ));
-                                            }
+                                let symbols = symbols_for_source(source, &symbol_catalog);
+                                if symbols.is_empty() {
+                                    let status = symbol_catalog
+                                        .for_source(source)
+                                        .map_or(CatalogStatus::Unavailable, |catalog| {
+                                            catalog.status
+                                        });
+                                    ui.label(
+                                        RichText::new(catalog_status_message(source, status))
+                                            .small()
+                                            .color(MUTED),
+                                    );
+                                    return;
+                                }
+                                if source != "twelvedata" {
+                                    ui.label(
+                                        RichText::new(format!("{} símbolos", symbols.len()))
+                                            .small()
+                                            .color(MUTED),
+                                    );
+                                }
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.add_symbol_filter)
+                                        .hint_text("Filtrar símbolo"),
+                                );
+                                let query = self.add_symbol_filter.trim().to_ascii_uppercase();
+                                let mut matching_symbols = 0;
+                                egui::ScrollArea::vertical()
+                                    .max_height(340.0)
+                                    .show(ui, |ui| {
+                                        for symbol in symbols.into_iter().filter(|symbol| {
+                                            symbol.to_ascii_uppercase().contains(&query)
+                                        }) {
+                                            matching_symbols += 1;
+                                            ui.menu_button(symbol, |ui| {
+                                                for timeframe in TIMEFRAME_OPTIONS {
+                                                    if ui.button(timeframe).clicked() {
+                                                        add_tab = Some((
+                                                            source.to_string(),
+                                                            symbol.to_string(),
+                                                            timeframe.to_string(),
+                                                        ));
+                                                    }
+                                                }
+                                            });
                                         }
                                     });
+                                if matching_symbols == 0 {
+                                    ui.label(
+                                        RichText::new("Sin coincidencias").small().color(MUTED),
+                                    );
                                 }
                             });
                         }
@@ -719,6 +816,7 @@ impl ChartApp {
             return;
         }
 
+        let symbol_catalog = self.symbol_catalog.clone();
         let mut selected_market = None;
         egui::Modal::new(egui::Id::unique("ui-initial-market-dialog")).show(ctx, |ui| {
             ui.set_min_width(340.0);
@@ -737,25 +835,58 @@ impl ChartApp {
                         ui.selectable_value(&mut self.initial_source, source.to_string(), label);
                     }
                 });
-            if self.initial_source != previous_source {
-                self.initial_symbol = symbols_for_source(&self.initial_source)
-                    .first()
-                    .copied()
-                    .unwrap_or_default()
-                    .to_string();
+            let source_changed = self.initial_source != previous_source;
+            let symbols = symbols_for_source(&self.initial_source, &symbol_catalog);
+            if source_changed {
+                self.initial_symbol = symbols.first().copied().unwrap_or_default().to_string();
+                self.initial_symbol_filter.clear();
             }
 
+            let source_catalog = symbol_catalog.for_source(&self.initial_source);
+            let source_catalog_status =
+                source_catalog.map_or(CatalogStatus::Unavailable, |catalog| catalog.status);
+            let selected_symbol_text =
+                if self.initial_symbol.is_empty() && self.initial_source != "twelvedata" {
+                    catalog_status_message(&self.initial_source, source_catalog_status)
+                } else {
+                    &self.initial_symbol
+                };
             egui::ComboBox::from_label("Symbol")
-                .selected_text(&self.initial_symbol)
+                .selected_text(selected_symbol_text)
                 .show_ui(ui, |ui| {
-                    for symbol in symbols_for_source(&self.initial_source) {
-                        ui.selectable_value(
-                            &mut self.initial_symbol,
-                            (*symbol).to_string(),
-                            *symbol,
+                    if self.initial_source != "twelvedata" {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.initial_symbol_filter)
+                                .hint_text("Filtrar símbolo"),
                         );
                     }
+                    let query = self.initial_symbol_filter.trim().to_ascii_uppercase();
+                    egui::ScrollArea::vertical()
+                        .max_height(280.0)
+                        .show(ui, |ui| {
+                            for symbol in symbols
+                                .iter()
+                                .filter(|symbol| symbol.to_ascii_uppercase().contains(&query))
+                            {
+                                ui.selectable_value(
+                                    &mut self.initial_symbol,
+                                    (*symbol).to_string(),
+                                    *symbol,
+                                );
+                            }
+                        });
                 });
+
+            if self.initial_source != "twelvedata" {
+                ui.label(
+                    RichText::new(catalog_status_message(
+                        &self.initial_source,
+                        source_catalog_status,
+                    ))
+                        .small()
+                        .color(MUTED),
+                );
+            }
 
             egui::ComboBox::from_label("Timeframe")
                 .selected_text(&self.initial_timeframe)
@@ -770,7 +901,16 @@ impl ChartApp {
                 });
 
             ui.add_space(12.0);
-            if ui.button("Cargar chart").clicked() {
+            let can_load = !self.initial_symbol.is_empty()
+                && (self.initial_source == "twelvedata"
+                    || (matches!(
+                        source_catalog_status,
+                        CatalogStatus::Ready | CatalogStatus::Stale
+                    ) && symbols.iter().any(|symbol| *symbol == self.initial_symbol)));
+            if ui
+                .add_enabled(can_load, egui::Button::new("Cargar chart"))
+                .clicked()
+            {
                 selected_market = Some((
                     self.initial_source.clone(),
                     self.initial_symbol.clone(),
@@ -1131,6 +1271,7 @@ impl ChartApp {
 
 impl eframe::App for ChartApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.sync_symbol_catalog();
         let mut action = self.chart_page_keyboard_action(ui.ctx());
         let mut chart_area = None;
         egui::CentralPanel::default()
@@ -1429,6 +1570,7 @@ mod tests {
         chart_window_geometry, format_countdown, format_market_price, remove_chart_from_layout,
         source_label, symbols_for_source,
     };
+    use crate::symbol_catalog::{CatalogStatus, SourceCatalog, SymbolCatalog};
     use eframe::egui::{Rect, pos2};
 
     fn layout(ids: &[u64]) -> ChartLayout {
@@ -1443,17 +1585,62 @@ mod tests {
 
     #[test]
     fn symbol_choices_match_the_binance_ohlcv_feed() {
+        let catalog = SymbolCatalog {
+            binance: SourceCatalog {
+                status: CatalogStatus::Ready,
+                symbols: vec![
+                    "BTCUSDT".to_owned(),
+                    "ETHUSDT".to_owned(),
+                    "ADAUSDT".to_owned(),
+                    "SOLUSDT".to_owned(),
+                ]
+                .into(),
+            },
+            coingecko: SourceCatalog {
+                status: CatalogStatus::Loading,
+                symbols: Vec::<String>::new().into(),
+            },
+        };
         assert_eq!(
-            symbols_for_source("binance"),
-            ["BTCUSDT", "ETHUSDT", "ADAUSDT", "SOLUSDT"]
+            symbols_for_source("binance", &catalog),
+            vec!["BTCUSDT", "ETHUSDT", "ADAUSDT", "SOLUSDT"]
         );
         assert_eq!(source_label("binance"), "Binance");
     }
 
     #[test]
     fn symbol_choices_match_the_twelve_data_feed() {
-        assert_eq!(symbols_for_source("twelvedata"), ["EUR/USD"]);
+        assert_eq!(
+            symbols_for_source("twelvedata", &SymbolCatalog::loading()),
+            vec!["EUR/USD"]
+        );
         assert_eq!(source_label("twelvedata"), "Twelve Data");
+    }
+
+    #[test]
+    fn symbol_choices_match_the_coingecko_catalog() {
+        let catalog = SymbolCatalog {
+            binance: SourceCatalog {
+                status: CatalogStatus::Loading,
+                symbols: Vec::<String>::new().into(),
+            },
+            coingecko: SourceCatalog {
+                status: CatalogStatus::Ready,
+                symbols: vec!["btc".to_owned(), "eth".to_owned()].into(),
+            },
+        };
+
+        assert_eq!(
+            symbols_for_source("coingecko", &catalog),
+            vec!["btc", "eth"]
+        );
+        assert_eq!(source_label("coingecko"), "CoinGecko");
+    }
+
+    #[test]
+    fn catalog_sources_have_no_static_symbol_fallback_when_empty() {
+        assert!(symbols_for_source("binance", &SymbolCatalog::loading()).is_empty());
+        assert!(symbols_for_source("coingecko", &SymbolCatalog::loading()).is_empty());
     }
 
     #[test]

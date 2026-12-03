@@ -68,6 +68,9 @@ class SymbolsServerTests(unittest.TestCase):
         self.assertEqual(response["binance"]["symbols"], ["BTCUSDT", "ETHUSDT"])
         self.assertEqual(response["coingecko"]["symbols"], ["bTc"])
 
+    def test_readiness_endpoint_checks_the_store(self) -> None:
+        self.assertEqual(self.get_json("/readyz"), {"status": "ready"})
+
     def test_invalid_source_returns_bad_request(self) -> None:
         with self.assertRaises(HTTPError) as error:
             urlopen(f"{self.base_url}/symbols?source=unknown", timeout=5)

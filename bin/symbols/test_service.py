@@ -166,6 +166,10 @@ class SymbolStoreTests(unittest.TestCase):
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_load_dotenv_supports_shallow_container_paths(self) -> None:
+        with patch.object(service, "__file__", "/app/service.py"):
+            service.load_dotenv()
+
     def test_environment_values_are_parsed_and_zero_delay_is_allowed(self) -> None:
         with patch.dict(
             os.environ,

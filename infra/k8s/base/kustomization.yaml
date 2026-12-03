@@ -3,3 +3,4 @@ kind: Kustomization
 
 resources:
   - feed-defaults.yaml
+  - symbols.yaml

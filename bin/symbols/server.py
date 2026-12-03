@@ -100,6 +100,17 @@ def make_handler(store: SymbolStore) -> type[BaseHTTPRequestHandler]:
                 self._send_json(200, {"status": "ok"})
                 return
 
+            if path == "/readyz":
+                try:
+                    for source in SOURCES:
+                        store.get_snapshot(source)
+                except sqlite3.Error:
+                    logger.exception("SQLite no está disponible")
+                    self._send_json(503, {"status": "not_ready"})
+                    return
+                self._send_json(200, {"status": "ready"})
+                return
+
             if path == "/symbols":
                 if set(query) - {"source"}:
                     self._send_json(400, {"error": "parámetro de consulta no válido"})

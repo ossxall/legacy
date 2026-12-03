@@ -46,6 +46,8 @@ else
   echo "La imagen ya corresponde al código actual; se reutiliza."
 fi
 
+"$ROOT_DIR/infra/k8s/dev/build-symbols-image.sh"
+
 "$ROOT_DIR/infra/k8s/dev/watch-source.sh" "$SOURCE_HASH" &
 WATCH_PID=$!
 cleanup() {

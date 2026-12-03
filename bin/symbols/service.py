@@ -71,7 +71,10 @@ class MarketDataClient(Protocol):
 def load_dotenv() -> None:
     """Carga el .env local o el de la raíz, sin reemplazar el entorno."""
     script_dir = Path(__file__).resolve().parent
-    for env_path in (script_dir / ".env", script_dir.parents[1] / ".env"):
+    env_paths = [script_dir / ".env"]
+    if len(script_dir.parents) > 1:
+        env_paths.append(script_dir.parents[1] / ".env")
+    for env_path in env_paths:
         if not env_path.is_file():
             continue
         for line in env_path.read_text(encoding="utf-8").splitlines():

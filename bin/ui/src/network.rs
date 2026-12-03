@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use eframe::egui;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -16,7 +17,7 @@ use tokio::{
     sync::{
         Mutex,
         mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-        oneshot,
+        oneshot, watch,
     },
     task::JoinHandle,
     time,
@@ -27,6 +28,7 @@ use crate::{
     app_log::AppLogger,
     config::UiConfig,
     market::{CalculationInput, FeedKey, FeedStatus, MAX_HISTORY_LIMIT},
+    symbol_catalog::{SymbolCatalog, run_catalog_worker},
 };
 
 const HISTORY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -73,10 +75,11 @@ pub enum NetworkCommand {
 pub struct NetworkRuntime {
     _runtime: Runtime,
     pub sender: UnboundedSender<NetworkCommand>,
+    pub symbol_catalog: watch::Receiver<SymbolCatalog>,
 }
 
 impl NetworkRuntime {
-    pub fn new(logger: AppLogger, config: &UiConfig) -> Self {
+    pub fn new(logger: AppLogger, config: &UiConfig, egui_ctx: egui::Context) -> Self {
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("ui-network")
@@ -84,6 +87,7 @@ impl NetworkRuntime {
             .build()
             .expect("failed to create Tokio runtime");
         let (sender, receiver) = unbounded_channel();
+        let (symbol_catalog_tx, symbol_catalog) = watch::channel(SymbolCatalog::loading());
         let endpoints = Endpoints::from_config(config);
         logger.info(
             None,
@@ -92,10 +96,17 @@ impl NetworkRuntime {
                 endpoints.history_url, endpoints.websocket_url
             ),
         );
-        runtime.spawn(network_manager(receiver, endpoints, logger));
+        runtime.spawn(network_manager(receiver, endpoints, logger.clone()));
+        runtime.spawn(run_catalog_worker(
+            config.symbols_url.clone(),
+            symbol_catalog_tx,
+            logger,
+            egui_ctx,
+        ));
         Self {
             _runtime: runtime,
             sender,
+            symbol_catalog,
         }
     }
 }
