@@ -63,16 +63,19 @@ pestaña. Cada snapshot ordenado es inmutable y compartido con sus Charts median
 `Arc`. Los datos live actualizan la vela abierta; una vela cerrada no vuelve a
 abrirse por una actualización atrasada.
 
-El catálogo incluye solo:
+El catálogo de Charts incluye:
 
 - **Main · OHLCV**: velas, volumen y EMA 55/200.
+- **Squeeze Momentum**: momentum, estados de squeeze y divergencias.
 - **ADX · Dirección**: ADX 14 y líneas direccionales opcionales, calculadas desde
   high, low y close.
+- **RSI · Fuerza relativa**: RSI 14 calculado con TA-Lib, con niveles de
+  sobreventa y sobrecompra.
 
-Cada pestaña conserva sus Charts, su feed y sus snapshots. Los cálculos de EMA y
-ADX se ejecutan fuera del render en un worker de indicadores por pestaña, que
-publica resultados inmutables asociados a la generación del snapshot de mercado.
-La página 1 muestra únicamente el Chart Main y ocupa toda el área disponible.
+Cada pestaña conserva sus Charts, su feed y sus snapshots. Los cálculos de EMA,
+RSI, ADX y Squeeze se ejecutan fuera del render en un worker de indicadores por
+pestaña, que publica resultados inmutables asociados a la generación del snapshot
+de mercado. La página 1 muestra Main y Squeeze; la página 2 incluye RSI y ADX.
 Los demás Charts se distribuyen en las páginas siguientes, hasta cuatro por
 página; el máximo por pestaña sigue siendo de ocho Charts. Sus ventanas se pueden
 redimensionar y mover, y los controles de página permiten navegar entre ellas.
@@ -97,13 +100,13 @@ operaciones de history y errores; no registra cada actualización live.
        watch: Arc<ChartSnapshot>        ▼
                            │    ┌────────────────────────────┐
                            │    │ Worker de indicadores       │◄── plan de Charts
-                           │    │ EMA 55/200 y ADX 14         │
+                           │    │ EMA, RSI, ADX y Squeeze      │
                            │    └────────────┬───────────────┘
                            │                 │
                            │      watch: Arc<IndicatorSnapshot>
                            ▼                 ▼
                   ┌────────────────────────────┐
                   │ ChartApp / render          │
-                  │ Main OHLCV y ADX           │
+                  │ Main, RSI, ADX y Squeeze   │
                   └────────────────────────────┘
 ```

@@ -1,6 +1,7 @@
 pub mod adx;
 mod indicator_worker;
 pub mod main;
+mod rsi;
 mod shared;
 mod squeeze;
 
@@ -67,6 +68,11 @@ pub struct AdxIndicatorData {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct RsiIndicatorData {
+    pub points: Arc<[RsiPoint]>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SqueezeState {
     NoSqueeze,
@@ -102,6 +108,7 @@ pub struct SqueezeIndicatorData {
 pub enum ChartIndicatorData {
     Main(MainIndicatorData),
     Adx(AdxIndicatorData),
+    Rsi(RsiIndicatorData),
     Squeeze(SqueezeIndicatorData),
 }
 
@@ -115,17 +122,19 @@ pub struct IndicatorSnapshot {
 pub enum ChartKind {
     Main,
     Adx,
+    Rsi,
     Squeeze,
 }
 
 impl ChartKind {
-    pub const ALL: [Self; 3] = [Self::Main, Self::Adx, Self::Squeeze];
-    pub const DEFAULT: [Self; 3] = [Self::Main, Self::Squeeze, Self::Adx];
+    pub const ALL: [Self; 4] = [Self::Main, Self::Adx, Self::Rsi, Self::Squeeze];
+    pub const DEFAULT: [Self; 4] = [Self::Main, Self::Squeeze, Self::Rsi, Self::Adx];
 
     pub const fn title(self) -> &'static str {
         match self {
             Self::Main => main::TITLE,
             Self::Adx => adx::TITLE,
+            Self::Rsi => rsi::TITLE,
             Self::Squeeze => squeeze::TITLE,
         }
     }
@@ -134,6 +143,7 @@ impl ChartKind {
         match self {
             Self::Main => main::MENU_LABEL,
             Self::Adx => adx::MENU_LABEL,
+            Self::Rsi => rsi::MENU_LABEL,
             Self::Squeeze => squeeze::MENU_LABEL,
         }
     }
@@ -142,6 +152,7 @@ impl ChartKind {
         match self {
             Self::Main => main::data_request(history_limit),
             Self::Adx => adx::data_request(history_limit),
+            Self::Rsi => rsi::data_request(history_limit),
             Self::Squeeze => squeeze::data_request(history_limit),
         }
     }
@@ -150,6 +161,7 @@ impl ChartKind {
         match self {
             Self::Main => ChartIndicatorData::Main(main::calculate_indicators(snapshot)),
             Self::Adx => ChartIndicatorData::Adx(adx::calculate_indicators(snapshot)),
+            Self::Rsi => ChartIndicatorData::Rsi(rsi::calculate_indicators(snapshot)),
             Self::Squeeze => ChartIndicatorData::Squeeze(squeeze::calculate_indicators(snapshot)),
         }
     }
@@ -170,6 +182,9 @@ impl ChartKind {
                 ui, chart_id, feed_id, feed, timeframe, snapshot, indicators, logger,
             ),
             Self::Adx => adx::show(
+                ui, chart_id, feed_id, feed, timeframe, snapshot, indicators, logger,
+            ),
+            Self::Rsi => rsi::show(
                 ui, chart_id, feed_id, feed, timeframe, snapshot, indicators, logger,
             ),
             Self::Squeeze => squeeze::show(
@@ -249,14 +264,24 @@ mod tests {
     use super::ChartKind;
 
     #[test]
-    fn squeeze_is_included_in_the_default_layout_after_main() {
+    fn rsi_is_included_on_the_second_page_of_the_default_layout() {
         assert_eq!(
             ChartKind::ALL,
-            [ChartKind::Main, ChartKind::Adx, ChartKind::Squeeze]
+            [
+                ChartKind::Main,
+                ChartKind::Adx,
+                ChartKind::Rsi,
+                ChartKind::Squeeze
+            ]
         );
         assert_eq!(
             ChartKind::DEFAULT,
-            [ChartKind::Main, ChartKind::Squeeze, ChartKind::Adx]
+            [
+                ChartKind::Main,
+                ChartKind::Squeeze,
+                ChartKind::Rsi,
+                ChartKind::Adx
+            ]
         );
     }
 
@@ -269,6 +294,11 @@ mod tests {
         let adx = ChartKind::Adx.data_request(50);
         assert_eq!(adx.history_limit, 100);
         assert!(adx.live);
+
+        let rsi = ChartKind::Rsi.data_request(1);
+        assert_eq!(rsi.history_limit, 15);
+        assert!(rsi.live);
+        assert_eq!(ChartKind::Rsi.data_request(50).history_limit, 50);
 
         let squeeze = ChartKind::Squeeze.data_request(1);
         assert_eq!(squeeze.history_limit, 41);

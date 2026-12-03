@@ -115,7 +115,9 @@ pub fn show(
         .flatten()
         .and_then(|data| match data {
             ChartIndicatorData::Main(main) => Some(main),
-            ChartIndicatorData::Adx(_) | ChartIndicatorData::Squeeze(_) => None,
+            ChartIndicatorData::Adx(_)
+            | ChartIndicatorData::Rsi(_)
+            | ChartIndicatorData::Squeeze(_) => None,
         });
     let interval = shared::timeframe_seconds(timeframe);
     let fit_to_content = ui

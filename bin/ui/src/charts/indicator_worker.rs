@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 use crate::{app_log::AppLogger, market::ChartSnapshot};
 
-use super::{Chart, ChartIndicatorData, ChartKind, IndicatorSnapshot};
+use super::{Chart, ChartIndicatorData, ChartKind, IndicatorSnapshot, RsiIndicatorData};
 
 pub struct IndicatorWorkerConfig {
     pub feed_id: u64,
@@ -55,10 +55,23 @@ pub fn spawn_indicator_worker(config: IndicatorWorkerConfig) -> thread::JoinHand
                         kinds.push(chart.kind);
                     }
                 }
-                let charts = kinds
+                let mut charts = kinds
                     .into_iter()
+                    .filter(|kind| *kind != ChartKind::Rsi)
                     .map(|kind| (kind, kind.calculate_indicators(&snapshot)))
                     .collect::<std::collections::HashMap<_, _>>();
+                if chart_plan.iter().any(|chart| chart.kind == ChartKind::Rsi) {
+                    let rsi = match charts.get(&ChartKind::Main) {
+                        Some(ChartIndicatorData::Main(main)) => RsiIndicatorData {
+                            points: Arc::clone(&main.rsi),
+                        },
+                        _ => match ChartKind::Rsi.calculate_indicators(&snapshot) {
+                            ChartIndicatorData::Rsi(rsi) => rsi,
+                            _ => unreachable!("RSI calculation must return RSI data"),
+                        },
+                    };
+                    charts.insert(ChartKind::Rsi, ChartIndicatorData::Rsi(rsi));
+                }
 
                 if let Some(ChartIndicatorData::Adx(data)) = charts.get(&ChartKind::Adx) {
                     if let Some(error) = &data.error {
@@ -121,7 +134,8 @@ mod tests {
         let (plan_tx, plan_rx) = watch::channel(Arc::<[Chart]>::from([
             Chart::new(1, ChartKind::Main),
             Chart::new(2, ChartKind::Adx),
-            Chart::new(3, ChartKind::Squeeze),
+            Chart::new(3, ChartKind::Rsi),
+            Chart::new(4, ChartKind::Squeeze),
         ]));
         let (signal_tx, signal_rx) = mpsc::sync_channel(1);
         let (indicator_tx, indicator_rx) = watch::channel(Arc::new(IndicatorSnapshot::default()));
@@ -154,9 +168,13 @@ mod tests {
             Some(ChartIndicatorData::Adx(_))
         ));
         assert!(matches!(
+            result.charts.get(&ChartKind::Rsi),
+            Some(ChartIndicatorData::Rsi(_))
+        ));
+        assert!(matches!(
             result.charts.get(&ChartKind::Squeeze),
             Some(ChartIndicatorData::Squeeze(_))
         ));
-        assert_eq!(result.charts.len(), 3);
+        assert_eq!(result.charts.len(), 4);
     }
 }
