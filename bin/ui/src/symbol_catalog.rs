@@ -23,6 +23,13 @@ pub enum CatalogStatus {
     Unavailable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogLoadStatus {
+    Loading,
+    Ready,
+    Unavailable,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SourceCatalog {
     pub status: CatalogStatus,
@@ -160,12 +167,14 @@ impl SourceCatalog {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SymbolCatalog {
+    pub load_status: CatalogLoadStatus,
     pub sources: BTreeMap<String, SourceCatalog>,
 }
 
 impl SymbolCatalog {
     pub fn loading() -> Self {
         Self {
+            load_status: CatalogLoadStatus::Loading,
             sources: BTreeMap::new(),
         }
     }
@@ -176,6 +185,17 @@ impl SymbolCatalog {
 
     pub fn source_ids(&self) -> impl Iterator<Item = &str> {
         self.sources.keys().map(String::as_str)
+    }
+
+    pub fn status_for_source(&self, source: &str) -> CatalogStatus {
+        self.for_source(source)
+            .map(|catalog| catalog.status)
+            .unwrap_or_else(|| match self.load_status {
+                CatalogLoadStatus::Loading => CatalogStatus::Loading,
+                CatalogLoadStatus::Ready | CatalogLoadStatus::Unavailable => {
+                    CatalogStatus::Unavailable
+                }
+            })
     }
 }
 
@@ -251,6 +271,7 @@ pub async fn run_catalog_worker(
                     next_sources.insert(source, next);
                 }
                 SymbolCatalog {
+                    load_status: CatalogLoadStatus::Ready,
                     sources: next_sources,
                 }
             }
@@ -259,6 +280,7 @@ pub async fn run_catalog_worker(
                     logger.warning(None, format!("No se pudo cargar /symbols: {error}"));
                 }
                 SymbolCatalog {
+                    load_status: CatalogLoadStatus::Unavailable,
                     sources: catalog
                         .sources
                         .iter()
@@ -360,9 +382,13 @@ fn parse_symbols_response(body: &str, expected_source: &str) -> Result<SymbolsRe
 
 #[cfg(test)]
 mod tests {
-    use super::{SymbolCatalog, parse_symbols_catalog, parse_symbols_response};
+    use super::{
+        CatalogLoadStatus, CatalogStatus, SymbolCatalog, parse_symbols_catalog,
+        parse_symbols_response,
+    };
+    use std::{collections::BTreeMap, sync::Arc};
+
     use serde_json::json;
-    use std::sync::Arc;
 
     #[test]
     fn parses_binance_catalog_and_preserves_provider_order_and_duplicates() {
@@ -394,9 +420,27 @@ mod tests {
     fn catalogs_start_in_loading_state() {
         let catalog = SymbolCatalog::loading();
 
+        assert_eq!(catalog.load_status, CatalogLoadStatus::Loading);
         assert!(catalog.sources.is_empty());
         assert!(catalog.for_source("binance-futures").is_none());
         assert!(catalog.for_source("coingecko").is_none());
+        assert_eq!(
+            catalog.status_for_source("binance-futures"),
+            CatalogStatus::Loading
+        );
+    }
+
+    #[test]
+    fn missing_sources_are_unavailable_after_the_initial_load() {
+        let catalog = SymbolCatalog {
+            load_status: CatalogLoadStatus::Ready,
+            sources: BTreeMap::new(),
+        };
+
+        assert_eq!(
+            catalog.status_for_source("binance-futures"),
+            CatalogStatus::Unavailable
+        );
     }
 
     #[test]

@@ -22,7 +22,7 @@ use crate::{
         FeedStatus, format_exact_decimal, format_numeric_price, spawn_calculation_worker,
     },
     network::{NetworkCommand, NetworkRuntime},
-    symbol_catalog::{CatalogStatus, SymbolCatalog, SymbolChoice},
+    symbol_catalog::{CatalogLoadStatus, CatalogStatus, SymbolCatalog, SymbolChoice},
     theme::{self, BACKGROUND, LIME, MUTED, PANEL, TEXT},
 };
 
@@ -119,15 +119,24 @@ fn source_label(source: &str) -> String {
 }
 
 fn source_options(catalog: &SymbolCatalog) -> Vec<(String, String)> {
-    let mut options = catalog
-        .source_ids()
+    let sources = if catalog.load_status == CatalogLoadStatus::Loading {
+        vec![
+            "binance-futures".to_owned(),
+            "binance-spot".to_owned(),
+            "coingecko".to_owned(),
+        ]
+    } else {
+        catalog.source_ids().map(str::to_owned).collect()
+    };
+    let mut options = sources
+        .into_iter()
         .filter_map(|source| {
-            let label = match source {
+            let label = match source.as_str() {
                 // These are the catalog sources with a matching live feed.
-                "binance-futures" | "binance-spot" | "coingecko" => source_label(source),
+                "binance-futures" | "binance-spot" | "coingecko" => source_label(&source),
                 _ => return None,
             };
-            Some((label, source.to_owned()))
+            Some((label, source))
         })
         .collect::<Vec<_>>();
     options.push((
@@ -343,18 +352,15 @@ impl ChartApp {
                                     let choices =
                                         choices_for_source(source.as_str(), &symbol_catalog);
                                     if choices.is_empty() {
-                                        let status = symbol_catalog
-                                            .for_source(source.as_str())
-                                            .map_or(CatalogStatus::Unavailable, |catalog| {
-                                                catalog.status
-                                            });
+                                        let status =
+                                            symbol_catalog.status_for_source(source.as_str());
                                         ui.label(
                                             RichText::new(catalog_status_message(
                                                 source.as_str(),
                                                 status,
                                             ))
-                                                .small()
-                                                .color(MUTED),
+                                            .small()
+                                            .color(MUTED),
                                         );
                                         return;
                                     }
@@ -1037,9 +1043,7 @@ impl ChartApp {
                 self.initial_symbol_filter.clear();
             }
 
-            let source_catalog = symbol_catalog.for_source(&self.initial_source);
-            let source_catalog_status =
-                source_catalog.map_or(CatalogStatus::Unavailable, |catalog| catalog.status);
+            let source_catalog_status = symbol_catalog.status_for_source(&self.initial_source);
             let selected_symbol_text = choices
                 .iter()
                 .find(|choice| {
@@ -1797,7 +1801,9 @@ mod tests {
         format_market_price, price_tick_size_from_catalog, remove_chart_from_layout, source_label,
         source_options,
     };
-    use crate::symbol_catalog::{CatalogStatus, SourceCatalog, SymbolCatalog, SymbolMetadata};
+    use crate::symbol_catalog::{
+        CatalogLoadStatus, CatalogStatus, SourceCatalog, SymbolCatalog, SymbolMetadata,
+    };
     use eframe::egui::{Rect, pos2};
 
     fn layout(ids: &[u64]) -> ChartLayout {
@@ -1815,6 +1821,7 @@ mod tests {
         coingecko: SourceCatalog,
     ) -> SymbolCatalog {
         SymbolCatalog {
+            load_status: CatalogLoadStatus::Ready,
             sources: [
                 ("binance-futures".to_owned(), binance_futures),
                 (
@@ -2154,6 +2161,14 @@ mod tests {
             choices_for_source("binance-futures", &SymbolCatalog::loading()).is_empty()
         );
         assert!(choices_for_source("coingecko", &SymbolCatalog::loading()).is_empty());
+
+        let sources = source_options(&SymbolCatalog::loading());
+        assert!(
+            sources
+                .iter()
+                .any(|(_, source)| source == "binance-futures")
+        );
+        assert!(sources.iter().any(|(_, source)| source == "coingecko"));
     }
 
     #[test]
@@ -2162,6 +2177,16 @@ mod tests {
         assert!(
             catalog_status_message("coingecko", CatalogStatus::Unavailable)
                 .contains("UI_SYMBOLS_URL")
+        );
+    }
+
+    #[test]
+    fn initial_catalog_load_shows_a_loading_message() {
+        let catalog = SymbolCatalog::loading();
+
+        assert!(
+            catalog_status_message("coingecko", catalog.status_for_source("coingecko"))
+                .contains("Consultando")
         );
     }
 

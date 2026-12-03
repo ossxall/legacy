@@ -50,6 +50,7 @@ pub struct ExactOhlcv {
 }
 
 impl ExactOhlcv {
+    #[cfg(test)]
     pub(crate) fn from_candle(candle: Candle) -> Self {
         Self {
             open: candle.open.to_string(),
