@@ -106,16 +106,6 @@ def parse_sources(value: str) -> tuple[str, ...]:
     return sources
 
 
-def positive_int(value: str) -> int:
-    try:
-        parsed = int(value)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError("debe ser un entero") from error
-    if parsed < 1:
-        raise argparse.ArgumentTypeError("debe ser al menos 1")
-    return parsed
-
-
 def positive_float(value: str) -> float:
     try:
         parsed = float(value)
@@ -149,12 +139,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Actualiza los catálogos Binance Futures USDⓈ-M y Spot en SQLite, "
             "ordenados por volumen cotizado de las últimas 24 horas."
         )
-    )
-    parser.add_argument(
-        "--top",
-        type=positive_int,
-        default=os.getenv("SYMBOLS_TOP_N"),
-        help="obsoleto; se aceptan todos los símbolos disponibles (se ignora)",
     )
     parser.add_argument(
         "--interval",
@@ -486,12 +470,36 @@ class SymbolStore:
                 """
                 CREATE TABLE IF NOT EXISTS source_updates (
                     source TEXT PRIMARY KEY,
-                    requested_top_n INTEGER NOT NULL,
                     symbol_count INTEGER NOT NULL,
                     updated_at TEXT NOT NULL
                 )
                 """
             )
+            source_update_columns = {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(source_updates)")
+            }
+            if "requested_top_n" in source_update_columns:
+                connection.execute(
+                    "ALTER TABLE source_updates RENAME TO source_updates_before_cleanup"
+                )
+                connection.execute(
+                    """
+                    CREATE TABLE source_updates (
+                        source TEXT PRIMARY KEY,
+                        symbol_count INTEGER NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    INSERT INTO source_updates (source, symbol_count, updated_at)
+                    SELECT source, symbol_count, updated_at
+                    FROM source_updates_before_cleanup
+                    """
+                )
+                connection.execute("DROP TABLE source_updates_before_cleanup")
 
             # The former "binance" catalog only contained USDⓈ-M perpetuals.
             # Move its persisted rows to their explicit source name.
@@ -537,9 +545,9 @@ class SymbolStore:
             connection.execute(
                 """
                 INSERT OR IGNORE INTO source_updates
-                    (source, requested_top_n, symbol_count, updated_at)
+                    (source, symbol_count, updated_at)
                 SELECT
-                    'binance-futures', requested_top_n, symbol_count, updated_at
+                    'binance-futures', symbol_count, updated_at
                 FROM source_updates
                 WHERE source = 'binance'
                 """
@@ -577,7 +585,6 @@ class SymbolStore:
         self,
         source: str,
         records: list[SymbolRecord],
-        requested_top_n: int | None = None,
     ) -> None:
         if source not in SYMBOL_SOURCES:
             raise ValueError(f"fuente no válida: {source}")
@@ -631,16 +638,13 @@ class SymbolStore:
             connection.execute(
                 """
                 INSERT INTO source_updates
-                    (source, requested_top_n, symbol_count, updated_at)
-                VALUES (?, ?, ?, ?)
+                    (source, symbol_count, updated_at)
+                VALUES (?, ?, ?)
                 ON CONFLICT(source) DO UPDATE SET
-                    requested_top_n = excluded.requested_top_n,
                     symbol_count = excluded.symbol_count,
                     updated_at = excluded.updated_at
                 """,
-                # Keep the legacy column for existing databases and clients.
-                # Zero represents an uncapped refresh.
-                (source, requested_top_n or 0, len(records), updated_at),
+                (source, len(records), updated_at),
             )
 
     def get_symbols(self, source: str) -> list[str]:
@@ -677,7 +681,7 @@ class SymbolStore:
             ).fetchall()
             update = connection.execute(
                 """
-                SELECT requested_top_n, updated_at
+                SELECT updated_at
                 FROM source_updates
                 WHERE source = ?
                 """,
@@ -702,10 +706,7 @@ class SymbolStore:
                 }
                 for row in rows
             ],
-            "requested_top_n": (
-                update[0] if update and update[0] > 0 else None
-            ),
-            "updated_at": update[1] if update else None,
+            "updated_at": update[0] if update else None,
         }
 
 

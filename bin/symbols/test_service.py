@@ -227,17 +227,14 @@ class SymbolStoreTests(unittest.TestCase):
             store.replace_source(
                 "binance-futures",
                 [service.SymbolRecord(1, "BTCUSDT", 12_345.0)],
-                1,
             )
             store.replace_source(
                 "binance-spot",
                 [service.SymbolRecord(1, "BTCUSDT", 6_789.0)],
-                1,
             )
             store.replace_source(
                 "binance-futures",
                 [service.SymbolRecord(1, "ETHUSDT", 5_000.0)],
-                1,
             )
 
             snapshot = store.get_snapshot("binance-futures")
@@ -263,7 +260,6 @@ class SymbolStoreTests(unittest.TestCase):
                         price_tick_size="0.01000000",
                     )
                 ],
-                1,
             )
 
             self.assertEqual(
@@ -339,7 +335,7 @@ class SymbolStoreTests(unittest.TestCase):
                 "0.01000000",
             )
 
-    def test_uncapped_refresh_reports_no_requested_top_n(self) -> None:
+    def test_refresh_snapshot_has_no_top_n_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             store = service.SymbolStore(Path(directory) / "symbols.db")
             store.replace_source(
@@ -347,16 +343,18 @@ class SymbolStoreTests(unittest.TestCase):
                 [service.SymbolRecord(1, "BTCUSDT", 123.0)],
             )
 
-            self.assertIsNone(store.get_snapshot("binance-spot")["requested_top_n"])
+            snapshot = store.get_snapshot("binance-spot")
+            self.assertNotIn("requested_top_n", snapshot)
+            self.assertIsNotNone(snapshot["updated_at"])
 
     def test_empty_update_does_not_delete_existing_symbols(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             store = service.SymbolStore(Path(directory) / "symbols.db")
             existing = [service.SymbolRecord(1, "BTCUSDT", 100.0)]
-            store.replace_source("binance-spot", existing, 1)
+            store.replace_source("binance-spot", existing)
 
             with self.assertRaises(ValueError):
-                store.replace_source("binance-spot", [], 1)
+                store.replace_source("binance-spot", [])
 
             self.assertEqual(store.get_symbols("binance-spot"), ["BTCUSDT"])
 
@@ -416,7 +414,19 @@ class SymbolStoreTests(unittest.TestCase):
                 sources = connection.execute(
                     "SELECT DISTINCT source FROM symbols ORDER BY source"
                 ).fetchall()
+                update_columns = {
+                    row[1]
+                    for row in connection.execute("PRAGMA table_info(source_updates)")
+                }
+                updates = connection.execute(
+                    "SELECT source, symbol_count, updated_at FROM source_updates"
+                ).fetchall()
             self.assertEqual(sources, [("binance-futures",)])
+            self.assertNotIn("requested_top_n", update_columns)
+            self.assertEqual(
+                updates,
+                [("binance-futures", 1, "2026-01-01")],
+            )
 
     def test_obsolete_metadata_columns_are_removed_before_writing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -450,7 +460,6 @@ class SymbolStoreTests(unittest.TestCase):
             store.replace_source(
                 "binance-spot",
                 [service.SymbolRecord(1, "BTCUSDT", 55.0)],
-                1,
             )
             self.assertEqual(
                 store.get_snapshot("binance-spot")["records"][0]["quote_volume_24h"],
@@ -472,22 +481,20 @@ class ConfigurationTests(unittest.TestCase):
             args = service.parse_args([])
 
         self.assertEqual(args.sources, ("binance-futures", "binance-spot"))
-        self.assertFalse(hasattr(args, "currency"))
 
-    def test_environment_values_and_legacy_source_are_validated(self) -> None:
+    def test_environment_values_and_sources_are_validated(self) -> None:
         with patch.dict(
             os.environ,
-            {"SYMBOLS_TOP_N": "42", "SYMBOLS_SOURCES": "binance-spot"},
+            {"SYMBOLS_SOURCES": "binance-spot"},
             clear=True,
         ):
             args = service.parse_args([])
-        self.assertEqual(args.top, 42)
         self.assertEqual(args.sources, ("binance-spot",))
-        settings = service.create_settings(service.parse_args(["--top", "1"]))
-        self.assertFalse(hasattr(settings, "top_n"))
 
         with self.assertRaises(SystemExit):
             service.parse_args(["--sources", "binance"])
+        with self.assertRaises(SystemExit):
+            service.parse_args(["--top", "1"])
 
 
 if __name__ == "__main__":

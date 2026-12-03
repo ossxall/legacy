@@ -799,13 +799,13 @@ mod tests {
     use rust_decimal::dec;
 
     #[test]
-    fn request_payload_diagnostics_include_nested_source_attributes() {
+    fn request_payload_diagnostics_include_nested_source_fields() {
         let fields = json_field_paths(&json!({
             "rank": 4,
             "source_data": {
-                "provider": {"current_price": 123.5},
-                "markets": {
-                    "data": [{"attributes": {"symbol": "BTCUSDT"}}]
+                "nested": {
+                    "quote": {"value": "123.5"},
+                    "items": [{"label": "BTCUSDT"}]
                 }
             }
         }));
@@ -814,12 +814,12 @@ mod tests {
         assert!(
             fields
                 .iter()
-                .any(|field| field == "source_data.provider.current_price")
+                .any(|field| field == "source_data.nested.quote.value")
         );
         assert!(
             fields
                 .iter()
-                .any(|field| field == "source_data.markets.data.attributes.symbol")
+                .any(|field| field == "source_data.nested.items.label")
         );
     }
 

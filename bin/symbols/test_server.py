@@ -34,12 +34,10 @@ class SymbolsServerTests(unittest.TestCase):
                     source_data={"binance_futures_ticker_24h": {"quoteVolume": "50"}},
                 ),
             ],
-            2,
         )
         self.store.replace_source(
             "binance-spot",
             [service.SymbolRecord(1, "BTCUSDT", 80.0)],
-            1,
         )
         self.http_server = ThreadingHTTPServer(
             ("127.0.0.1", 0),
@@ -66,6 +64,7 @@ class SymbolsServerTests(unittest.TestCase):
         self.assertEqual(response["records"][0]["quote_volume_24h"], 100.0)
         self.assertEqual(response["records"][0]["price_tick_size"], "0.05000000")
         self.assertIsNone(response["records"][0]["source_data"])
+        self.assertNotIn("requested_top_n", response)
 
     def test_without_source_returns_only_binance_catalogs(self) -> None:
         response = self.get_json("/symbols")

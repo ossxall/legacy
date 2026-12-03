@@ -45,8 +45,7 @@ bin/symbols/run.sh
 ```
 
 Opciones de línea de comandos como `--interval`, `--sources` y `--db`
-sobrescriben la configuración del entorno. `--top` y `SYMBOLS_TOP_N` se aceptan
-por compatibilidad, pero se ignoran. Para una sola actualización:
+sobrescriben la configuración del entorno. Para una sola actualización:
 
 ```bash
 bin/symbols/run.sh --once
@@ -76,9 +75,8 @@ Endpoints:
 - `GET /health`: confirma que el servidor está activo.
 - `GET /readyz`: confirma que SQLite está disponible para consultas.
 
-Las respuestas de símbolos contienen `source`, `count`, `symbols`, `records`,
-`requested_top_n` y `updated_at`. `requested_top_n` es `null` para los catálogos
-actualizados sin límite. Cada registro incluye `rank`, `symbol`,
+Las respuestas de símbolos contienen `source`, `count`, `symbols`, `records` y
+`updated_at`. Cada registro incluye `rank`, `symbol`,
 `quote_volume_24h` y `price_tick_size`, tomado del filtro `PRICE_FILTER` de
 Binance (o `null` si no está disponible). `source_data` se devuelve como `null`
 por defecto para no cargar ni serializar los payloads originales. Para
@@ -132,5 +130,5 @@ El archivo contiene dos tablas:
   previos quedan como desconocidos (`0`). Los datos antiguos de `binance` se
   migran a `binance-futures`; se descartan filas de fuentes que ya no están
   admitidas.
-- `source_updates`: hora de última actualización, metadato de límite heredado
-  (cero para las actualizaciones sin límite) y cantidad guardada para cada fuente.
+- `source_updates`: hora de última actualización y cantidad guardada para cada
+  fuente.
