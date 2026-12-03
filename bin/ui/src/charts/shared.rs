@@ -4,10 +4,65 @@ use eframe::egui::{self, RichText};
 
 use crate::{market::BarSnapshot, theme::MUTED};
 
+const SECONDS_PER_DAY: i64 = 86_400;
+
 pub(super) fn show_waiting(ui: &mut egui::Ui) {
     ui.centered_and_justified(|ui| {
         ui.label(RichText::new("Esperando history/live…").color(MUTED));
     });
+}
+
+/// Format Unix timestamps for chart axes in UTC, choosing detail based on the
+/// visible range so labels stay compact when zoomed out.
+pub(super) fn format_time_axis(
+    timestamp_seconds: f64,
+    visible_range: &RangeInclusive<f64>,
+) -> String {
+    if !timestamp_seconds.is_finite() {
+        return "—".to_owned();
+    }
+
+    let timestamp_seconds = timestamp_seconds.floor();
+    if timestamp_seconds < i64::MIN as f64 || timestamp_seconds >= i64::MAX as f64 {
+        return "—".to_owned();
+    }
+    let timestamp_seconds = timestamp_seconds as i64;
+    let days = timestamp_seconds.div_euclid(SECONDS_PER_DAY);
+    let seconds_of_day = timestamp_seconds.rem_euclid(SECONDS_PER_DAY);
+    let (year, month, day) = civil_from_days(days);
+    let hour = seconds_of_day / 3_600;
+    let minute = seconds_of_day % 3_600 / 60;
+    let range_seconds = (*visible_range.end() - *visible_range.start()).abs();
+
+    if range_seconds <= 2.0 * SECONDS_PER_DAY as f64 {
+        format!("{day:02}/{month:02} {hour:02}:{minute:02}")
+    } else if range_seconds <= 365.0 * SECONDS_PER_DAY as f64 {
+        format!("{day:02}/{month:02}/{:02}", year.rem_euclid(100))
+    } else if range_seconds <= 5.0 * 365.0 * SECONDS_PER_DAY as f64 {
+        format!("{month:02}/{:02}", year.rem_euclid(100))
+    } else {
+        format!("{year:04}")
+    }
+}
+
+/// Convert days since the Unix epoch to a proleptic Gregorian date.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let shifted_days = days + 719_468;
+    let era = if shifted_days >= 0 {
+        shifted_days
+    } else {
+        shifted_days - 146_096
+    } / 146_097;
+    let day_of_era = shifted_days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    year += if month <= 2 { 1 } else { 0 };
+    (year, month, day)
 }
 
 pub(super) fn timeframe_seconds(timeframe: &str) -> f64 {
@@ -60,7 +115,35 @@ pub(super) fn visible_range_with_neighbors<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::{visible_range, visible_range_with_neighbors};
+    use super::{format_time_axis, visible_range, visible_range_with_neighbors};
+
+    #[test]
+    fn time_axis_formats_utc_dates_with_range_appropriate_detail() {
+        let leap_day = 1_709_164_800.0; // 2024-02-29 00:00 UTC
+        assert_eq!(
+            format_time_axis(leap_day + 13.0 * 3_600.0 + 5.0 * 60.0, &(0.0..=86_400.0)),
+            "29/02 13:05"
+        );
+        assert_eq!(
+            format_time_axis(leap_day, &(0.0..=3.0 * 86_400.0)),
+            "29/02/24"
+        );
+        assert_eq!(
+            format_time_axis(leap_day, &(0.0..=2.0 * 365.0 * 86_400.0)),
+            "02/24"
+        );
+        assert_eq!(
+            format_time_axis(leap_day, &(0.0..=6.0 * 365.0 * 86_400.0)),
+            "2024"
+        );
+    }
+
+    #[test]
+    fn time_axis_handles_epoch_and_invalid_timestamps() {
+        assert_eq!(format_time_axis(0.0, &(0.0..=1.0)), "01/01 00:00");
+        assert_eq!(format_time_axis(f64::NAN, &(0.0..=1.0)), "—");
+        assert_eq!(format_time_axis(f64::INFINITY, &(0.0..=1.0)), "—");
+    }
 
     #[test]
     fn visible_range_includes_points_on_both_bounds() {

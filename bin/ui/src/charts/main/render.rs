@@ -261,6 +261,7 @@ pub fn show(
         .set_margin_fraction(egui::Vec2::new(0.05, 0.12))
         .grid_color(GRID.linear_multiply(0.1))
         .y_axis_position(HPlacement::Right)
+        .x_axis_formatter(|mark, range| shared::format_time_axis(mark.value, range))
         .y_axis_formatter(move |mark, _range| format_price(mark.value, price_decimals))
         .show_axes(egui::Vec2b::new(true, true))
         .show_x(true)
