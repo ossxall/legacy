@@ -1,5 +1,6 @@
 use crate::model::Candle;
 use anyhow::{Result, ensure};
+use rust_decimal::Decimal;
 
 /// Source-neutral representation of an OHLCV bar before common validation
 /// and normalization.
@@ -7,15 +8,15 @@ use anyhow::{Result, ensure};
 pub struct RawCandle {
     pub open_time: i64,
     pub close_time: i64,
-    pub open: f64,
-    pub high: f64,
-    pub low: f64,
-    pub close: f64,
-    pub volume: f64,
-    pub quote_volume: f64,
+    pub open: Decimal,
+    pub high: Decimal,
+    pub low: Decimal,
+    pub close: Decimal,
+    pub volume: Decimal,
+    pub quote_volume: Decimal,
     pub trades: u64,
-    pub taker_buy_base: f64,
-    pub taker_buy_quote: f64,
+    pub taker_buy_base: Decimal,
+    pub taker_buy_quote: Decimal,
     pub is_closed: bool,
 }
 
@@ -47,26 +48,14 @@ pub fn validate_normalized_candle(candle: &Candle) -> Result<()> {
         "close_time precedes open_time"
     );
     ensure!(
-        [
-            candle.open,
-            candle.high,
-            candle.low,
-            candle.close,
-            candle.volume,
-            candle.quote_volume,
-            candle.taker_buy_base,
-            candle.taker_buy_quote,
-        ]
-        .iter()
-        .all(|value| value.is_finite()),
-        "candle contains non-finite numbers"
-    );
-    ensure!(
         candle.high >= candle.open.max(candle.low).max(candle.close)
             && candle.low <= candle.open.min(candle.high).min(candle.close),
         "candle OHLC values are inconsistent"
     );
-    ensure!(candle.volume >= 0.0, "candle volume cannot be negative");
+    ensure!(
+        candle.volume >= Decimal::ZERO,
+        "candle volume cannot be negative"
+    );
     Ok(())
 }
 
@@ -78,15 +67,15 @@ mod tests {
         RawCandle {
             open_time: 60_000,
             close_time: 119_999,
-            open: 100.0,
-            high: 105.0,
-            low: 98.0,
-            close: 103.0,
-            volume: 12.5,
-            quote_volume: 1250.0,
+            open: "100.0".parse().unwrap(),
+            high: "105.0".parse().unwrap(),
+            low: "98.0".parse().unwrap(),
+            close: "103.0".parse().unwrap(),
+            volume: "12.5".parse().unwrap(),
+            quote_volume: "1250.0".parse().unwrap(),
             trades: 42,
-            taker_buy_base: 6.0,
-            taker_buy_quote: 600.0,
+            taker_buy_base: "6.0".parse().unwrap(),
+            taker_buy_quote: "600.0".parse().unwrap(),
             is_closed: true,
         }
     }
@@ -103,11 +92,7 @@ mod tests {
     #[test]
     fn rejects_invalid_source_values_in_the_shared_normalizer() {
         let mut invalid = raw();
-        invalid.high = f64::NAN;
-        assert!(normalize_candle(invalid, "websocket").is_err());
-
-        let mut invalid = raw();
-        invalid.low = 104.0;
+        invalid.low = "104.0".parse().unwrap();
         assert!(normalize_candle(invalid, "websocket").is_err());
     }
 }

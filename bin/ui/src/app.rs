@@ -19,7 +19,7 @@ use crate::{
     config::UiConfig,
     market::{
         CalculationWorkerConfig, ChartDataRequest, ChartSnapshot, DEFAULT_HISTORY_LIMIT, FeedKey,
-        FeedStatus, spawn_calculation_worker,
+        FeedStatus, format_exact_decimal, format_numeric_price, spawn_calculation_worker,
     },
     network::{NetworkCommand, NetworkRuntime},
     symbol_catalog::{CatalogStatus, SymbolCatalog, SymbolChoice},
@@ -1271,8 +1271,7 @@ impl ChartApp {
         action: &mut Option<TabAction>,
     ) -> egui::Rect {
         let snapshot = tab.snapshot_rx.borrow().clone();
-        let last = snapshot.bars.last().map(|bar| bar.candle);
-        let precision = if tab.key.symbol == "ADAUSDT" { 4 } else { 2 };
+        let last = snapshot.bars.last();
         let status_text = match &snapshot.status {
             FeedStatus::Loading => "Cargando".to_string(),
             FeedStatus::Connecting => "Conectando".to_string(),
@@ -1312,36 +1311,36 @@ impl ChartApp {
 
             ui.add_space(4.0);
             if let Some(last) = last {
-                let change_color = if last.is_bullish() { LIME } else { TEXT };
+                let change_color = if last.candle.is_bullish() { LIME } else { TEXT };
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("O").color(MUTED).small());
                     ui.label(
-                        RichText::new(format!("{:.*}", precision, last.open))
+                        RichText::new(format_exact_decimal(&last.exact.open))
                             .color(TEXT)
                             .monospace(),
                     );
                     ui.label(RichText::new("H").color(MUTED).small());
                     ui.label(
-                        RichText::new(format!("{:.*}", precision, last.high))
+                        RichText::new(format_exact_decimal(&last.exact.high))
                             .color(TEXT)
                             .monospace(),
                     );
                     ui.label(RichText::new("L").color(MUTED).small());
                     ui.label(
-                        RichText::new(format!("{:.*}", precision, last.low))
+                        RichText::new(format_exact_decimal(&last.exact.low))
                             .color(TEXT)
                             .monospace(),
                     );
                     ui.label(RichText::new("C").color(MUTED).small());
                     ui.label(
-                        RichText::new(format!("{:.*}", precision, last.close))
+                        RichText::new(format_exact_decimal(&last.exact.close))
                             .color(change_color)
                             .monospace()
                             .strong(),
                     );
                     ui.label(RichText::new("VOL").color(MUTED).small());
                     ui.label(
-                        RichText::new(format!("{:.0}", last.volume))
+                        RichText::new(format_exact_decimal(&last.exact.volume))
                             .color(TEXT)
                             .monospace(),
                     );
@@ -1650,16 +1649,7 @@ fn calculate_stop_loss_prices(current_price: f64, percentage: u32) -> Option<(f6
 }
 
 fn format_market_price(price: f64) -> String {
-    let mut formatted = format!("{price:.10}");
-    if formatted.contains('.') {
-        while formatted.ends_with('0') {
-            formatted.pop();
-        }
-        if formatted.ends_with('.') {
-            formatted.pop();
-        }
-    }
-    formatted
+    format_numeric_price(price)
 }
 
 fn add_chart_to_layout(chart_layout: &mut ChartLayout, chart: Chart) -> bool {
@@ -2297,5 +2287,6 @@ mod tests {
         assert_eq!(format_market_price(123.45), "123.45");
         assert_eq!(format_market_price(123.0), "123");
         assert_eq!(format_market_price(0.00001234), "0.00001234");
+        assert_eq!(format_market_price(0.000000000012345), "0.000000000012345");
     }
 }

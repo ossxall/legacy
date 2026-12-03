@@ -939,6 +939,7 @@ async fn readyz_handler() -> Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal::dec;
 
     #[test]
     fn request_payload_diagnostics_include_nested_source_attributes() {
@@ -965,19 +966,19 @@ mod tests {
         );
     }
 
-    fn candle(open_time: i64, open: f64, close: f64) -> Candle {
+    fn candle(open_time: i64, open: i64, close: i64) -> Candle {
         Candle {
             open_time,
             close_time: open_time + 59_999,
-            open,
-            high: close.max(open) + 1.0,
-            low: close.min(open) - 1.0,
-            close,
-            volume: 2.0,
-            quote_volume: 10.0,
+            open: rust_decimal::Decimal::from(open),
+            high: rust_decimal::Decimal::from(close.max(open) + 1),
+            low: rust_decimal::Decimal::from(close.min(open) - 1),
+            close: rust_decimal::Decimal::from(close),
+            volume: dec!(2.0),
+            quote_volume: dec!(10.0),
             trades: 3,
-            taker_buy_base: 1.0,
-            taker_buy_quote: 5.0,
+            taker_buy_base: dec!(1.0),
+            taker_buy_quote: dec!(5.0),
             source_candles: 1,
             is_closed: true,
             storage_source: "rest".to_string(),
@@ -1147,19 +1148,13 @@ mod tests {
     #[test]
     fn resamples_direct_source_candles_chronologically() {
         let candles = (0..10)
-            .map(|minute| {
-                candle(
-                    minute * 60_000,
-                    100.0 + minute as f64,
-                    101.0 + minute as f64,
-                )
-            })
+            .map(|minute| candle(minute * 60_000, 100 + minute, 101 + minute))
             .collect::<Vec<_>>();
         let result = resample_history(candles, "5m", 2, 10 * 60_000).unwrap();
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].open_time, 0);
-        assert_eq!(result[0].open, 100.0);
-        assert_eq!(result[0].close, 105.0);
+        assert_eq!(result[0].open, dec!(100.0));
+        assert_eq!(result[0].close, dec!(105.0));
         assert_eq!(result[0].source_candles, 5);
         assert!(result[0].is_closed);
         assert_eq!(result[1].open_time, 5 * 60_000);

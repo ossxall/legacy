@@ -62,6 +62,8 @@ History y live se reconcilian por timestamp en el worker de mercado de cada
 pestaña. Cada snapshot ordenado es inmutable y compartido con sus Charts mediante
 `Arc`. Los datos live actualizan la vela abierta; una vela cerrada no vuelve a
 abrirse por una actualización atrasada.
+La UI conserva los literales decimales OHLCV para mostrarlos sin redondeo; solo
+convierte a `f64` en los límites de dibujo y cálculo de indicadores.
 
 El catálogo de Charts incluye:
 

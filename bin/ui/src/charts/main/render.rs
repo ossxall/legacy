@@ -10,7 +10,7 @@ use crate::{
     app_log::AppLogger,
     charts::shared::{self, show_waiting},
     charts::{ChartIndicatorData, ChartKind, IndicatorSnapshot, WavePoint},
-    market::ChartSnapshot,
+    market::{ChartSnapshot, format_exact_decimal, format_numeric_price},
     theme::{EMA_55, EMA_200, GRID, LIME, VOLUME},
 };
 
@@ -129,7 +129,7 @@ pub fn show(
                     WAVE_SELL
                 };
                 ui.label(
-                    egui::RichText::new(format!("LIVE · {}", format_live_price(bar.candle.close)))
+                    egui::RichText::new(format!("LIVE · {}", format_live_price(&bar.exact.close)))
                         .color(price_color)
                         .small()
                         .strong()
@@ -190,9 +190,9 @@ pub fn show(
         .last()
         .map(|bar| bar.candle.close)
         .filter(|price| price.is_finite() && *price > 0.0);
-    let price_tag_galley = latest_price.map(|price| {
+    let price_tag_galley = bars.last().map(|bar| {
         ui.painter().layout_no_wrap(
-            format_price(price),
+            format_exact_decimal(&bar.exact.close),
             egui::FontId::monospace(11.0),
             Color32::BLACK,
         )
@@ -653,8 +653,8 @@ fn add_wave_squeeze_run(
     );
 }
 
-fn format_live_price(price: f64) -> String {
-    format!("{price:.10}")
+fn format_live_price(price: &str) -> String {
+    format_exact_decimal(price)
 }
 
 fn rsi_candle_color(rsi: f64) -> Option<Color32> {
@@ -668,7 +668,7 @@ fn rsi_candle_color(rsi: f64) -> Option<Color32> {
 }
 
 fn format_price(price: f64) -> String {
-    format!("{price:.2}")
+    format_numeric_price(price)
 }
 
 fn inverted_axis_zoom_factor(delta: f32) -> f32 {
@@ -751,19 +751,19 @@ mod tests {
     };
 
     #[test]
-    fn live_price_format_keeps_trailing_and_leading_zeroes() {
-        assert_eq!(format_live_price(123.45), "123.4500000000");
-        assert_eq!(format_live_price(0.0000123), "0.0000123000");
-        assert_eq!(format_live_price(0.0), "0.0000000000");
+    fn price_format_keeps_every_significant_decimal_digit() {
+        assert_eq!(format_live_price("123.4500"), "123.4500");
+        assert_eq!(format_live_price("0.0000123000"), "0.0000123000");
+        assert_eq!(format_live_price("0.000000000012345"), "0.000000000012345");
     }
 
     #[test]
-    fn price_format_uses_two_fixed_decimals() {
-        assert_eq!(format_price(123.456), "123.46");
-        assert_eq!(format_price(123.4), "123.40");
-        assert_eq!(format_price(12.0), "12.00");
-        assert_eq!(format_price(0.4), "0.40");
-        assert_eq!(format_price(0.0000123), "0.00");
+    fn axis_price_format_does_not_round_small_or_high_precision_values() {
+        assert_eq!(format_price(123.456), "123.456");
+        assert_eq!(format_price(123.4), "123.4");
+        assert_eq!(format_price(12.0), "12");
+        assert_eq!(format_price(0.4), "0.4");
+        assert_eq!(format_price(0.0000123), "0.0000123");
     }
 
     #[test]

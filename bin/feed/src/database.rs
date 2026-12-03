@@ -4,6 +4,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
+use rust_decimal::{Decimal, prelude::ToPrimitive};
 use std::{
     path::{Path, PathBuf},
     sync::Mutex,
@@ -50,12 +51,21 @@ impl Database {
                 is_closed INTEGER NOT NULL DEFAULT 0,
                 source TEXT NOT NULL DEFAULT 'rest',
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                open_exact TEXT,
+                high_exact TEXT,
+                low_exact TEXT,
+                close_exact TEXT,
+                volume_exact TEXT,
+                quote_volume_exact TEXT,
+                taker_buy_base_exact TEXT,
+                taker_buy_quote_exact TEXT,
                 PRIMARY KEY (symbol, interval, open_time)
             );
             CREATE INDEX IF NOT EXISTS idx_candles_time
                 ON candles(symbol, interval, open_time);
             ",
         )?;
+        ensure_exact_decimal_columns(&connection)?;
 
         Ok(Self {
             connection: Mutex::new(connection),
@@ -79,9 +89,11 @@ impl Database {
             INSERT INTO candles (
                 symbol, interval, open_time, close_time, open, high, low, close,
                 volume, quote_volume, trades, taker_buy_base, taker_buy_quote,
-                is_closed, source, updated_at
+                is_closed, source, updated_at, open_exact, high_exact, low_exact,
+                close_exact, volume_exact, quote_volume_exact, taker_buy_base_exact,
+                taker_buy_quote_exact
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, CURRENT_TIMESTAMP)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, CURRENT_TIMESTAMP, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
             ON CONFLICT(symbol, interval, open_time) DO UPDATE SET
                 close_time=excluded.close_time,
                 open=excluded.open,
@@ -95,6 +107,14 @@ impl Database {
                 taker_buy_quote=excluded.taker_buy_quote,
                 is_closed=MAX(candles.is_closed, excluded.is_closed),
                 source=excluded.source,
+                open_exact=excluded.open_exact,
+                high_exact=excluded.high_exact,
+                low_exact=excluded.low_exact,
+                close_exact=excluded.close_exact,
+                volume_exact=excluded.volume_exact,
+                quote_volume_exact=excluded.quote_volume_exact,
+                taker_buy_base_exact=excluded.taker_buy_base_exact,
+                taker_buy_quote_exact=excluded.taker_buy_quote_exact,
                 updated_at=CURRENT_TIMESTAMP
             WHERE candles.is_closed=0 OR excluded.is_closed=1
             ",
@@ -103,17 +123,25 @@ impl Database {
                 SOURCE_INTERVAL,
                 candle.open_time,
                 candle.close_time,
-                candle.open,
-                candle.high,
-                candle.low,
-                candle.close,
-                candle.volume,
-                candle.quote_volume,
+                legacy_float(candle.open, "open")?,
+                legacy_float(candle.high, "high")?,
+                legacy_float(candle.low, "low")?,
+                legacy_float(candle.close, "close")?,
+                legacy_float(candle.volume, "volume")?,
+                legacy_float(candle.quote_volume, "quote_volume")?,
                 i64::try_from(candle.trades).context("trade count exceeds SQLite integer range")?,
-                candle.taker_buy_base,
-                candle.taker_buy_quote,
+                legacy_float(candle.taker_buy_base, "taker_buy_base")?,
+                legacy_float(candle.taker_buy_quote, "taker_buy_quote")?,
                 i64::from(candle.is_closed),
                 candle.storage_source,
+                candle.open.to_string(),
+                candle.high.to_string(),
+                candle.low.to_string(),
+                candle.close.to_string(),
+                candle.volume.to_string(),
+                candle.quote_volume.to_string(),
+                candle.taker_buy_base.to_string(),
+                candle.taker_buy_quote.to_string(),
             ],
         )?;
         Ok(changed != 0)
@@ -126,9 +154,9 @@ impl Database {
             .map_err(|_| anyhow::anyhow!("SQLite connection mutex was poisoned"))?;
         let mut statement = connection.prepare(
             "
-            SELECT open_time, close_time, open, high, low, close, volume,
-                   quote_volume, trades, taker_buy_base, taker_buy_quote,
-                   is_closed, source
+            SELECT open_time, close_time, open_exact, high_exact, low_exact, close_exact,
+                   volume_exact, quote_volume_exact, trades, taker_buy_base_exact,
+                   taker_buy_quote_exact, is_closed, source
             FROM candles
             WHERE symbol=?1 AND interval=?2 AND open_time>=?3 AND open_time<?4
             ORDER BY open_time
@@ -140,12 +168,12 @@ impl Database {
                 Ok(Candle {
                     open_time: row.get(0)?,
                     close_time: row.get(1)?,
-                    open: row.get(2)?,
-                    high: row.get(3)?,
-                    low: row.get(4)?,
-                    close: row.get(5)?,
-                    volume: row.get(6)?,
-                    quote_volume: row.get(7)?,
+                    open: decimal_from_row(row, 2)?,
+                    high: decimal_from_row(row, 3)?,
+                    low: decimal_from_row(row, 4)?,
+                    close: decimal_from_row(row, 5)?,
+                    volume: decimal_from_row(row, 6)?,
+                    quote_volume: decimal_from_row(row, 7)?,
                     trades: u64::try_from(row.get::<_, i64>(8)?).map_err(|error| {
                         rusqlite::Error::FromSqlConversionFailure(
                             8,
@@ -153,8 +181,8 @@ impl Database {
                             Box::new(error),
                         )
                     })?,
-                    taker_buy_base: row.get(9)?,
-                    taker_buy_quote: row.get(10)?,
+                    taker_buy_base: decimal_from_row(row, 9)?,
+                    taker_buy_quote: decimal_from_row(row, 10)?,
                     source_candles: 1,
                     is_closed: row.get::<_, i64>(11)? != 0,
                     storage_source: row.get(12)?,
@@ -173,9 +201,9 @@ impl Database {
         connection
             .query_row(
                 "
-                SELECT open_time, close_time, open, high, low, close, volume,
-                       quote_volume, trades, taker_buy_base, taker_buy_quote,
-                       is_closed, source
+                SELECT open_time, close_time, open_exact, high_exact, low_exact, close_exact,
+                       volume_exact, quote_volume_exact, trades, taker_buy_base_exact,
+                       taker_buy_quote_exact, is_closed, source
                 FROM candles
                 WHERE symbol=?1 AND interval=?2
                 ORDER BY open_time DESC LIMIT 1
@@ -185,12 +213,12 @@ impl Database {
                     Ok(Candle {
                         open_time: row.get(0)?,
                         close_time: row.get(1)?,
-                        open: row.get(2)?,
-                        high: row.get(3)?,
-                        low: row.get(4)?,
-                        close: row.get(5)?,
-                        volume: row.get(6)?,
-                        quote_volume: row.get(7)?,
+                        open: decimal_from_row(row, 2)?,
+                        high: decimal_from_row(row, 3)?,
+                        low: decimal_from_row(row, 4)?,
+                        close: decimal_from_row(row, 5)?,
+                        volume: decimal_from_row(row, 6)?,
+                        quote_volume: decimal_from_row(row, 7)?,
                         trades: u64::try_from(row.get::<_, i64>(8)?).map_err(|error| {
                             rusqlite::Error::FromSqlConversionFailure(
                                 8,
@@ -198,8 +226,8 @@ impl Database {
                                 Box::new(error),
                             )
                         })?,
-                        taker_buy_base: row.get(9)?,
-                        taker_buy_quote: row.get(10)?,
+                        taker_buy_base: decimal_from_row(row, 9)?,
+                        taker_buy_quote: decimal_from_row(row, 10)?,
                         source_candles: 1,
                         is_closed: row.get::<_, i64>(11)? != 0,
                         storage_source: row.get(12)?,
@@ -224,10 +252,56 @@ impl Database {
     }
 }
 
+fn legacy_float(value: Decimal, field: &str) -> Result<f64> {
+    value
+        .to_f64()
+        .with_context(|| format!("{field} cannot be represented in the legacy SQLite REAL column"))
+}
+
+fn decimal_from_row(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Decimal> {
+    let value = row.get::<_, String>(index)?;
+    Decimal::from_str_exact(&value)
+        .or_else(|_| Decimal::from_scientific(&value))
+        .map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                index,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })
+}
+
+fn ensure_exact_decimal_columns(connection: &Connection) -> Result<()> {
+    let existing = {
+        let mut statement = connection.prepare("PRAGMA table_info(candles)")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+        rows.collect::<rusqlite::Result<std::collections::HashSet<_>>>()?
+    };
+    for (exact, legacy) in [
+        ("open_exact", "open"),
+        ("high_exact", "high"),
+        ("low_exact", "low"),
+        ("close_exact", "close"),
+        ("volume_exact", "volume"),
+        ("quote_volume_exact", "quote_volume"),
+        ("taker_buy_base_exact", "taker_buy_base"),
+        ("taker_buy_quote_exact", "taker_buy_quote"),
+    ] {
+        if !existing.contains(exact) {
+            connection.execute_batch(&format!("ALTER TABLE candles ADD COLUMN {exact} TEXT"))?;
+        }
+        connection.execute_batch(&format!(
+            "UPDATE candles SET {exact}=CAST({legacy} AS TEXT) WHERE {exact} IS NULL"
+        ))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::SOURCE_INTERVAL_MS;
+    use rust_decimal::dec;
 
     #[test]
     fn persists_source_candles_and_does_not_replace_closed_with_live() {
@@ -235,28 +309,28 @@ mod tests {
         let mut candle = Candle {
             open_time: 0,
             close_time: SOURCE_INTERVAL_MS - 1,
-            open: 100.0,
-            high: 102.0,
-            low: 99.0,
-            close: 101.0,
-            volume: 5.0,
-            quote_volume: 500.0,
+            open: dec!(100.0),
+            high: dec!(102.0),
+            low: dec!(99.0),
+            close: dec!(101.0),
+            volume: dec!(5.0),
+            quote_volume: dec!(500.0),
             trades: 10,
-            taker_buy_base: 2.0,
-            taker_buy_quote: 200.0,
+            taker_buy_base: dec!(2.0),
+            taker_buy_quote: dec!(200.0),
             source_candles: 1,
             is_closed: true,
             storage_source: "rest".to_string(),
         };
         assert!(database.save_candle(&candle).unwrap());
 
-        candle.close = 99.0;
+        candle.close = dec!(99.0);
         candle.is_closed = false;
         candle.storage_source = "websocket".to_string();
         assert!(!database.save_candle(&candle).unwrap());
 
         let latest = database.latest_candle().unwrap().unwrap();
-        assert_eq!(latest.close, 101.0);
+        assert_eq!(latest.close, dec!(101.0));
         assert!(latest.is_closed);
         assert_eq!(database.candle_count().unwrap(), 1);
         assert_eq!(
@@ -266,5 +340,31 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn persists_exact_decimal_values_without_float_rounding() {
+        let database = Database::open(Path::new(":memory:"), "ADABTC").unwrap();
+        let candle = Candle {
+            open_time: 0,
+            close_time: SOURCE_INTERVAL_MS - 1,
+            open: "0.0000026200".parse().unwrap(),
+            high: "0.0000026400".parse().unwrap(),
+            low: "0.0000026100".parse().unwrap(),
+            close: "0.0000026300".parse().unwrap(),
+            volume: "12.3400".parse().unwrap(),
+            quote_volume: "0.0000324".parse().unwrap(),
+            trades: 10,
+            taker_buy_base: "2.0000".parse().unwrap(),
+            taker_buy_quote: "0.0000052".parse().unwrap(),
+            source_candles: 1,
+            is_closed: true,
+            storage_source: "rest".to_string(),
+        };
+        database.save_candle(&candle).unwrap();
+
+        let loaded = database.latest_candle().unwrap().unwrap();
+        assert_eq!(loaded.close.to_string(), "0.0000026300");
+        assert_eq!(loaded.volume.to_string(), "12.3400");
     }
 }

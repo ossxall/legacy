@@ -11,7 +11,7 @@ futures-util = "=0.3.34"
 reqwest = { version = "=0.12.28", default-features = false, features = ["json", "rustls-tls"] }
 rodio = { version = "=0.23.0", default-features = false, features = ["playback", "wav", "symphonia-aiff"] }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154", features = ["raw_value"] }
+serde_json = { version = "=1.0.154", features = ["arbitrary_precision", "raw_value"] }
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "=0.28.0", features = ["rustls-tls-webpki-roots"] }
 ta-lib = "=0.8.3"

@@ -11,6 +11,7 @@ use futures_util::{
     stream::{self, BoxStream},
 };
 use reqwest::{Client, StatusCode};
+use rust_decimal::Decimal;
 use serde_json::Value;
 use std::{collections::VecDeque, time::Duration};
 use tokio::{
@@ -303,7 +304,7 @@ fn parse_candle(value: &Value, storage_source: &str) -> Result<Candle> {
         .checked_add(SOURCE_INTERVAL_MS - 1)
         .context("Twelve Data candle close time overflowed")?;
     let volume = match value.get("volume") {
-        None | Some(Value::Null) => 0.0,
+        None | Some(Value::Null) => Decimal::ZERO,
         Some(value) => decimal_value(value).context("invalid Twelve Data candle volume")?,
     };
 
@@ -317,17 +318,17 @@ fn parse_candle(value: &Value, storage_source: &str) -> Result<Candle> {
             close: decimal_field(value, "close")?,
             volume,
             // Twelve Data's time_series endpoint does not expose these fields.
-            quote_volume: 0.0,
+            quote_volume: Decimal::ZERO,
             trades: 0,
-            taker_buy_base: 0.0,
-            taker_buy_quote: 0.0,
+            taker_buy_base: Decimal::ZERO,
+            taker_buy_quote: Decimal::ZERO,
             is_closed: close_time < Utc::now().timestamp_millis(),
         },
         storage_source,
     )
 }
 
-fn decimal_field(value: &Value, key: &str) -> Result<f64> {
+fn decimal_field(value: &Value, key: &str) -> Result<Decimal> {
     decimal_value(
         value
             .get(key)
@@ -335,11 +336,15 @@ fn decimal_field(value: &Value, key: &str) -> Result<f64> {
     )
 }
 
-fn decimal_value(value: &Value) -> Result<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_str().and_then(|number| number.parse().ok()))
-        .context("expected decimal value")
+fn decimal_value(value: &Value) -> Result<Decimal> {
+    let raw = match value {
+        Value::Number(number) => number.to_string(),
+        Value::String(number) => number.clone(),
+        _ => anyhow::bail!("expected decimal value"),
+    };
+    Decimal::from_str_exact(&raw)
+        .or_else(|_| Decimal::from_scientific(&raw))
+        .context("expected exact decimal value")
 }
 
 fn parse_datetime(value: &str) -> Result<i64> {
@@ -354,6 +359,7 @@ fn parse_datetime(value: &str) -> Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal::dec;
 
     #[test]
     fn parses_twelve_data_ohlcv_into_the_normalized_candle() {
@@ -365,12 +371,12 @@ mod tests {
 
         assert_eq!(candle.open_time, 1_704_205_800_000);
         assert_eq!(candle.close_time, candle.open_time + SOURCE_INTERVAL_MS - 1);
-        assert_eq!(candle.open, 100.1);
-        assert_eq!(candle.high, 102.0);
-        assert_eq!(candle.low, 99.5);
-        assert_eq!(candle.close, 101.4);
-        assert_eq!(candle.volume, 250.0);
-        assert_eq!(candle.quote_volume, 0.0);
+        assert_eq!(candle.open, dec!(100.1));
+        assert_eq!(candle.high, dec!(102.0));
+        assert_eq!(candle.low, dec!(99.5));
+        assert_eq!(candle.close, dec!(101.4));
+        assert_eq!(candle.volume, dec!(250.0));
+        assert_eq!(candle.quote_volume, dec!(0.0));
         assert_eq!(candle.trades, 0);
         assert_eq!(candle.storage_source, "rest");
         assert!(candle.is_closed);
@@ -383,7 +389,7 @@ mod tests {
         )
         .unwrap();
         let candle = parse_candle(&candle, "polling").unwrap();
-        assert_eq!(candle.volume, 0.0);
+        assert_eq!(candle.volume, dec!(0.0));
         assert_eq!(candle.storage_source, "polling");
         assert_eq!(
             candle.open_time,

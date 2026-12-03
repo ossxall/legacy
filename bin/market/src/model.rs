@@ -1,3 +1,4 @@
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 pub const SOURCE_INTERVAL: &str = "1m";
@@ -10,15 +11,15 @@ pub const SUPPORTED_TIMEFRAMES: [&str; 15] = [
 pub struct Candle {
     pub open_time: i64,
     pub close_time: i64,
-    pub open: f64,
-    pub high: f64,
-    pub low: f64,
-    pub close: f64,
-    pub volume: f64,
-    pub quote_volume: f64,
+    pub open: Decimal,
+    pub high: Decimal,
+    pub low: Decimal,
+    pub close: Decimal,
+    pub volume: Decimal,
+    pub quote_volume: Decimal,
     pub trades: u64,
-    pub taker_buy_base: f64,
-    pub taker_buy_quote: f64,
+    pub taker_buy_base: Decimal,
+    pub taker_buy_quote: Decimal,
     #[serde(default = "one")]
     pub source_candles: u64,
     pub is_closed: bool,
@@ -146,11 +147,11 @@ pub fn aggregate(
         high: first.high,
         low: first.low,
         close: first.close,
-        volume: 0.0,
-        quote_volume: 0.0,
+        volume: Decimal::ZERO,
+        quote_volume: Decimal::ZERO,
         trades: 0,
-        taker_buy_base: 0.0,
-        taker_buy_quote: 0.0,
+        taker_buy_base: Decimal::ZERO,
+        taker_buy_quote: Decimal::ZERO,
         source_candles: 0,
         is_closed: false,
         storage_source: "resampled".to_string(),
@@ -166,12 +167,34 @@ pub fn aggregate(
         result.high = result.high.max(candle.high);
         result.low = result.low.min(candle.low);
         result.close = candle.close;
-        result.volume += candle.volume;
-        result.quote_volume += candle.quote_volume;
-        result.trades = result.trades.saturating_add(candle.trades);
-        result.taker_buy_base += candle.taker_buy_base;
-        result.taker_buy_quote += candle.taker_buy_quote;
-        result.source_candles = result.source_candles.saturating_add(candle.source_candles);
+        result.volume = result
+            .volume
+            .checked_add(candle.volume)
+            .ok_or_else(|| "aggregated volume exceeds decimal precision".to_string())?;
+        result.quote_volume = result
+            .quote_volume
+            .checked_add(candle.quote_volume)
+            .ok_or_else(|| "aggregated quote volume exceeds decimal precision".to_string())?;
+        result.trades = result
+            .trades
+            .checked_add(candle.trades)
+            .ok_or_else(|| "aggregated trade count overflows".to_string())?;
+        result.taker_buy_base = result
+            .taker_buy_base
+            .checked_add(candle.taker_buy_base)
+            .ok_or_else(|| {
+                "aggregated taker-buy base volume exceeds decimal precision".to_string()
+            })?;
+        result.taker_buy_quote = result
+            .taker_buy_quote
+            .checked_add(candle.taker_buy_quote)
+            .ok_or_else(|| {
+                "aggregated taker-buy quote volume exceeds decimal precision".to_string()
+            })?;
+        result.source_candles = result
+            .source_candles
+            .checked_add(candle.source_candles)
+            .ok_or_else(|| "aggregated source candle count overflows".to_string())?;
         all_closed &= candle.is_closed;
     }
     let expected = u64::try_from((end - start) / SOURCE_INTERVAL_MS)
@@ -185,20 +208,21 @@ use chrono::Datelike;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal::dec;
 
-    fn candle(open_time: i64, close: f64) -> Candle {
+    fn candle(open_time: i64, close: i64) -> Candle {
         Candle {
             open_time,
             close_time: open_time + SOURCE_INTERVAL_MS - 1,
-            open: close - 1.0,
-            high: close + 1.0,
-            low: close - 2.0,
-            close,
-            volume: 2.0,
-            quote_volume: 10.0,
+            open: Decimal::from(close - 1),
+            high: Decimal::from(close + 1),
+            low: Decimal::from(close - 2),
+            close: Decimal::from(close),
+            volume: dec!(2.0),
+            quote_volume: dec!(10.0),
             trades: 3,
-            taker_buy_base: 1.0,
-            taker_buy_quote: 5.0,
+            taker_buy_base: dec!(1.0),
+            taker_buy_quote: dec!(5.0),
             source_candles: 1,
             is_closed: true,
             storage_source: "rest".to_string(),
@@ -208,22 +232,48 @@ mod tests {
     #[test]
     fn aggregates_ohlcv_and_requires_complete_closed_source_bars() {
         let candles = (0..5)
-            .map(|minute| candle(minute * SOURCE_INTERVAL_MS, minute as f64 + 10.0))
+            .map(|minute| candle(minute * SOURCE_INTERVAL_MS, minute + 10))
             .collect::<Vec<_>>();
         let resampled = aggregate(&candles, "5m", 5 * SOURCE_INTERVAL_MS).unwrap();
         assert_eq!(resampled.open_time, 0);
         assert_eq!(resampled.close_time, 5 * SOURCE_INTERVAL_MS - 1);
-        assert_eq!(resampled.open, 9.0);
-        assert_eq!(resampled.close, 14.0);
-        assert_eq!(resampled.high, 15.0);
-        assert_eq!(resampled.low, 8.0);
-        assert_eq!(resampled.volume, 10.0);
+        assert_eq!(resampled.open, dec!(9.0));
+        assert_eq!(resampled.close, dec!(14.0));
+        assert_eq!(resampled.high, dec!(15.0));
+        assert_eq!(resampled.low, dec!(8.0));
+        assert_eq!(resampled.volume, dec!(10.0));
         assert_eq!(resampled.trades, 15);
         assert_eq!(resampled.source_candles, 5);
         assert!(resampled.is_closed);
 
         let partial = aggregate(&candles[..4], "5m", 5 * SOURCE_INTERVAL_MS).unwrap();
         assert!(!partial.is_closed);
+    }
+
+    #[test]
+    fn sums_decimal_volumes_without_binary_float_rounding() {
+        let candles = (0..5)
+            .map(|minute| {
+                let mut candle = candle(minute * SOURCE_INTERVAL_MS, 10 + minute);
+                candle.open = "0.0000026200".parse().unwrap();
+                candle.high = "0.0000026400".parse().unwrap();
+                candle.low = "0.0000026100".parse().unwrap();
+                candle.close = "0.0000026300".parse().unwrap();
+                candle.volume = "0.1".parse().unwrap();
+                candle.quote_volume = "0.01".parse().unwrap();
+                candle.taker_buy_base = "0.02".parse().unwrap();
+                candle.taker_buy_quote = "0.003".parse().unwrap();
+                candle
+            })
+            .collect::<Vec<_>>();
+
+        let aggregate = aggregate(&candles, "5m", 5 * SOURCE_INTERVAL_MS).unwrap();
+
+        assert_eq!(aggregate.close.to_string(), "0.0000026300");
+        assert_eq!(aggregate.volume.to_string(), "0.5");
+        assert_eq!(aggregate.quote_volume.to_string(), "0.05");
+        assert_eq!(aggregate.taker_buy_base.to_string(), "0.10");
+        assert_eq!(aggregate.taker_buy_quote.to_string(), "0.015");
     }
 
     #[test]
@@ -235,15 +285,15 @@ mod tests {
                 Candle {
                     open_time,
                     close_time: open_time + half_hour_ms - 1,
-                    open: 100.0,
-                    high: 110.0,
-                    low: 90.0,
-                    close: 105.0,
-                    volume: 0.0,
-                    quote_volume: 0.0,
+                    open: dec!(100.0),
+                    high: dec!(110.0),
+                    low: dec!(90.0),
+                    close: dec!(105.0),
+                    volume: Decimal::ZERO,
+                    quote_volume: Decimal::ZERO,
                     trades: 0,
-                    taker_buy_base: 0.0,
-                    taker_buy_quote: 0.0,
+                    taker_buy_base: Decimal::ZERO,
+                    taker_buy_quote: Decimal::ZERO,
                     source_candles: 30,
                     is_closed: true,
                     storage_source: "rest".to_string(),

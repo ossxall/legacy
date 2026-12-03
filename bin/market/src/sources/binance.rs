@@ -11,6 +11,7 @@ use futures_util::{
     stream::{self, BoxStream},
 };
 use reqwest::{Client, StatusCode};
+use rust_decimal::Decimal;
 use serde_json::Value;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
@@ -285,7 +286,7 @@ fn integer_field(value: &Value, key: &str) -> Result<i64> {
     )
 }
 
-fn decimal_field(value: &Value, key: &str) -> Result<f64> {
+fn decimal_field(value: &Value, key: &str) -> Result<Decimal> {
     decimal_value(
         value
             .get(key)
@@ -301,17 +302,22 @@ fn integer_value(value: &Value) -> Result<i64> {
         .context("expected integer value")
 }
 
-fn decimal_value(value: &Value) -> Result<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_str().and_then(|number| number.parse().ok()))
-        .context("expected decimal value")
+fn decimal_value(value: &Value) -> Result<Decimal> {
+    let raw = match value {
+        Value::Number(number) => number.to_string(),
+        Value::String(number) => number.clone(),
+        _ => anyhow::bail!("expected decimal value"),
+    };
+    Decimal::from_str_exact(&raw)
+        .or_else(|_| Decimal::from_scientific(&raw))
+        .context("expected exact decimal value")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Config;
+    use rust_decimal::dec;
 
     fn test_config() -> Config {
         Config {
@@ -349,8 +355,8 @@ mod tests {
         let candle = parse_binance_kline(payload, "BTCUSDT").unwrap().unwrap();
         assert_eq!(candle.open_time, 60_000);
         assert_eq!(candle.close_time, 119_999);
-        assert_eq!(candle.open, 100.0);
-        assert_eq!(candle.volume, 5.0);
+        assert_eq!(candle.open, dec!(100.0));
+        assert_eq!(candle.volume, dec!(5.0));
         assert_eq!(candle.trades, 10);
         assert_eq!(candle.storage_source, "websocket");
         assert!(candle.is_closed);
@@ -362,6 +368,31 @@ mod tests {
     }
 
     #[test]
+    fn preserves_small_spot_prices_and_their_decimal_scale() {
+        let payload = r#"{"e":"kline","k":{"t":60000,"T":119999,"s":"ADABTC","i":"1m","o":"0.0000026200","c":"0.0000026300","h":"0.0000026400","l":"0.0000026100","v":"12.3400","n":10,"x":true,"q":"0.0000324","V":"2.0000","Q":"0.0000052"}}"#;
+        let candle = parse_binance_kline(payload, "ADABTC").unwrap().unwrap();
+
+        assert_eq!(candle.close.to_string(), "0.0000026300");
+        assert_eq!(candle.volume.to_string(), "12.3400");
+        let encoded = serde_json::to_string(&candle).unwrap();
+        assert!(encoded.contains(r#""close":0.0000026300"#), "{encoded}");
+        assert!(encoded.contains(r#""volume":12.3400"#));
+        let response = serde_json::json!({ "candles": [candle] });
+        assert_eq!(response["candles"][0]["close"].to_string(), "0.0000026300");
+        assert!(response.to_string().contains(r#""volume":12.3400"#));
+    }
+
+    #[test]
+    fn rejects_values_beyond_supported_decimal_scale_instead_of_rounding() {
+        for raw in [
+            "0.00000000000000000000000000001",
+            "123456789012345678901234567890",
+        ] {
+            assert!(decimal_value(&serde_json::json!(raw)).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
     fn normalizes_binance_rest_rows_to_the_same_candle_type() {
         let row: Vec<Value> = serde_json::from_str(
             r#"[60000,"100.0","102.0","99.0","101.0","5.0",119999,"500.0",10,"2.0","200.0","0"]"#,
@@ -370,8 +401,8 @@ mod tests {
         let candle = rest_row_to_candle(&row).unwrap();
         assert_eq!(candle.open_time, 60_000);
         assert_eq!(candle.close_time, 119_999);
-        assert_eq!(candle.open, 100.0);
-        assert_eq!(candle.quote_volume, 500.0);
+        assert_eq!(candle.open, dec!(100.0));
+        assert_eq!(candle.quote_volume, dec!(500.0));
         assert_eq!(candle.trades, 10);
         assert_eq!(candle.storage_source, "rest");
         assert!(candle.is_closed);

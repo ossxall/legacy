@@ -339,21 +339,23 @@ fn rma(values: &[f64], length: usize) -> Vec<Option<f64>> {
 
 #[cfg(test)]
 mod tests {
-    use crate::market::{BarSnapshot, Candle};
+    use crate::market::{BarSnapshot, Candle, ExactOhlcv};
 
     use super::{Config, calculate, calculate_with_config};
 
     fn bar(index: usize, price: f64) -> BarSnapshot {
+        let candle = Candle {
+            timestamp_ms: index as u64 * 60_000,
+            open: price,
+            high: price,
+            low: price,
+            close: price,
+            volume: 1.0,
+        };
         BarSnapshot {
             timestamp_ms: index as u64 * 60_000,
-            candle: Candle {
-                timestamp_ms: index as u64 * 60_000,
-                open: price,
-                high: price,
-                low: price,
-                close: price,
-                volume: 1.0,
-            },
+            candle,
+            exact: ExactOhlcv::from_candle(candle),
             is_final: true,
         }
     }

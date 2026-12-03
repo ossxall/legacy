@@ -106,6 +106,7 @@ pub fn load_bucket(
 mod tests {
     use super::*;
     use crate::{database::Database, model::SOURCE_INTERVAL_MS};
+    use rust_decimal::dec;
     use std::path::Path;
 
     #[test]
@@ -136,15 +137,15 @@ mod tests {
                 .save_candle(&Candle {
                     open_time,
                     close_time: open_time + SOURCE_INTERVAL_MS - 1,
-                    open: 100.0,
-                    high: 103.0 + minute as f64,
-                    low: 99.0,
-                    close: 101.0 + minute as f64,
-                    volume: 1.0,
-                    quote_volume: 100.0,
+                    open: dec!(100.0),
+                    high: dec!(103.0) + rust_decimal::Decimal::from(minute),
+                    low: dec!(99.0),
+                    close: dec!(101.0) + rust_decimal::Decimal::from(minute),
+                    volume: dec!(1.0),
+                    quote_volume: dec!(100.0),
                     trades: 2,
-                    taker_buy_base: 0.5,
-                    taker_buy_quote: 50.0,
+                    taker_buy_base: dec!(0.5),
+                    taker_buy_quote: dec!(50.0),
                     source_candles: 1,
                     is_closed: true,
                     storage_source: "rest".to_string(),
@@ -156,7 +157,7 @@ mod tests {
         assert_eq!(candles[0].source_candles, 5);
         assert_eq!(candles[0].open_time, 0);
         assert_eq!(candles[1].open_time, 5 * SOURCE_INTERVAL_MS);
-        assert_eq!(candles[1].volume, 5.0);
+        assert_eq!(candles[1].volume, dec!(5.0));
         assert!(candles[0].is_closed);
         assert!(candles[1].is_closed);
     }

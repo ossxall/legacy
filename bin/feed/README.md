@@ -83,6 +83,14 @@ ningún proveedor. Cada adaptador dentro de `src/sources/` interpreta el formato
 de su proveedor y pasa los valores por `normalization::normalize_candle` antes
 de entregarlos al collector.
 
+Los valores OHLCV se parsean y agregan con decimales exactos (`Decimal`), y la
+API los serializa como números JSON decimales, conservando los dígitos y la
+escala recibidos del proveedor. SQLite conserva las representaciones exactas en
+columnas de texto; las columnas `REAL` existentes se mantienen solo para
+compatibilidad. Los datos históricos que ya estaban guardados como `REAL` no
+pueden recuperar dígitos que se hubieran perdido antes de esta migración. Los
+valores que exceden la precisión decimal soportada se rechazan, no se redondean.
+
 ## Ejecución local
 
 Prepara la configuración local una vez:

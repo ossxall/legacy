@@ -84,7 +84,7 @@ fn mark_divergences(points: &mut [RsiPoint], bars: &[BarSnapshot]) {
 
 #[cfg(test)]
 mod tests {
-    use crate::market::{BarSnapshot, Candle};
+    use crate::market::{BarSnapshot, Candle, ExactOhlcv};
 
     use super::{RSI_PERIOD, mark_divergences, points};
     use crate::charts::RsiPoint;
@@ -95,16 +95,18 @@ mod tests {
             .enumerate()
             .map(|(index, close)| {
                 let timestamp_ms = index as u64 * 60_000;
+                let candle = Candle {
+                    timestamp_ms,
+                    open: *close,
+                    high: *close,
+                    low: *close,
+                    close: *close,
+                    volume: 0.0,
+                };
                 BarSnapshot {
                     timestamp_ms,
-                    candle: Candle {
-                        timestamp_ms,
-                        open: *close,
-                        high: *close,
-                        low: *close,
-                        close: *close,
-                        volume: 0.0,
-                    },
+                    candle,
+                    exact: ExactOhlcv::from_candle(candle),
                     is_final: true,
                 }
             })

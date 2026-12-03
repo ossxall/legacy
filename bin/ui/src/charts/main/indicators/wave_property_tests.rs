@@ -1,6 +1,6 @@
 use crate::{
     charts::WavePoint,
-    market::{BarSnapshot, Candle},
+    market::{BarSnapshot, Candle, ExactOhlcv},
 };
 
 use super::{Config, calculate, calculate_with_config};
@@ -505,16 +505,18 @@ fn generated_ohlc(seed: u64, count: usize) -> Vec<BarSnapshot> {
         let high = close + next_unit(&mut state) * 1.4 + 0.05;
         let low = close - next_unit(&mut state) * 1.4 - 0.05;
         let timestamp_ms = index as u64 * 60_000;
+        let candle = Candle {
+            timestamp_ms,
+            open: close,
+            high,
+            low,
+            close,
+            volume: 1.0 + next_unit(&mut state) * 100.0,
+        };
         bars.push(BarSnapshot {
             timestamp_ms,
-            candle: Candle {
-                timestamp_ms,
-                open: close,
-                high,
-                low,
-                close,
-                volume: 1.0 + next_unit(&mut state) * 100.0,
-            },
+            candle,
+            exact: ExactOhlcv::from_candle(candle),
             is_final: true,
         });
     }

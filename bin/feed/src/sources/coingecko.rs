@@ -11,6 +11,7 @@ use futures_util::{
     stream::{self, BoxStream},
 };
 use reqwest::{Client, StatusCode};
+use rust_decimal::Decimal;
 use serde_json::Value;
 use std::time::Duration;
 use tokio::{
@@ -317,10 +318,10 @@ fn parse_candle(row: &Value, storage_source: &str) -> Result<Candle> {
             close: decimal_value(&values[4])?,
             volume: decimal_value(&values[5])?,
             // CoinGecko's OHLCV endpoint does not expose these values.
-            quote_volume: 0.0,
+            quote_volume: Decimal::ZERO,
             trades: 0,
-            taker_buy_base: 0.0,
-            taker_buy_quote: 0.0,
+            taker_buy_base: Decimal::ZERO,
+            taker_buy_quote: Decimal::ZERO,
             is_closed: close_time < Utc::now().timestamp_millis(),
         },
         storage_source,
@@ -335,11 +336,15 @@ fn integer_value(value: &Value) -> Result<i64> {
         .context("expected integer value")
 }
 
-fn decimal_value(value: &Value) -> Result<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_str().and_then(|number| number.parse().ok()))
-        .context("expected decimal value")
+fn decimal_value(value: &Value) -> Result<Decimal> {
+    let raw = match value {
+        Value::Number(number) => number.to_string(),
+        Value::String(number) => number.clone(),
+        _ => anyhow::bail!("expected decimal value"),
+    };
+    Decimal::from_str_exact(&raw)
+        .or_else(|_| Decimal::from_scientific(&raw))
+        .context("expected exact decimal value")
 }
 
 fn response_error_message(body: &str) -> String {
@@ -376,6 +381,7 @@ fn response_error_message(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal::dec;
 
     #[test]
     fn parses_coingecko_ohlcv_rows_to_normalized_candles() {
@@ -387,12 +393,12 @@ mod tests {
 
         assert_eq!(candle.open_time, 1_704_205_800_000);
         assert_eq!(candle.close_time, candle.open_time + SOURCE_INTERVAL_MS - 1);
-        assert_eq!(candle.open, 100.1);
-        assert_eq!(candle.high, 102.0);
-        assert_eq!(candle.low, 99.5);
-        assert_eq!(candle.close, 101.4);
-        assert_eq!(candle.volume, 250.0);
-        assert_eq!(candle.quote_volume, 0.0);
+        assert_eq!(candle.open, dec!(100.1));
+        assert_eq!(candle.high, dec!(102.0));
+        assert_eq!(candle.low, dec!(99.5));
+        assert_eq!(candle.close, dec!(101.4));
+        assert_eq!(candle.volume, dec!(250.0));
+        assert_eq!(candle.quote_volume, dec!(0.0));
         assert_eq!(candle.trades, 0);
         assert_eq!(candle.storage_source, "rest");
         assert!(candle.is_closed);

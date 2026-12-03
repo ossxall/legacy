@@ -475,6 +475,7 @@ mod tests {
         database::Database,
         model::Candle,
     };
+    use rust_decimal::dec;
     use std::{net::SocketAddr, path::Path};
 
     #[tokio::test]
@@ -502,15 +503,15 @@ mod tests {
                 .save_candle(&Candle {
                     open_time,
                     close_time: open_time + 59_999,
-                    open: 100.0,
-                    high: 102.0,
-                    low: 99.0,
-                    close: 101.0,
-                    volume: 1.0,
-                    quote_volume: 100.0,
+                    open: dec!(100.0),
+                    high: dec!(102.0),
+                    low: dec!(99.0),
+                    close: dec!(101.0),
+                    volume: dec!(1.0),
+                    quote_volume: dec!(100.0),
                     trades: 2,
-                    taker_buy_base: 0.5,
-                    taker_buy_quote: 50.0,
+                    taker_buy_base: dec!(0.5),
+                    taker_buy_quote: dec!(50.0),
                     source_candles: 1,
                     is_closed: true,
                     storage_source: "rest".to_string(),

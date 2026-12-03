@@ -23,6 +23,12 @@ respuesta directa del proveedor. El historial se devuelve en orden cronológico.
 El WebSocket emite un `snapshot` inicial y luego eventos `candle`. Binance usa
 su WebSocket; Twelve Data y CoinGecko sondean sus APIs REST.
 
+Los valores OHLCV se parsean, agregan y serializan con decimales exactos, sin
+pasar por `f64` en el servidor. Se conserva la escala decimal del proveedor,
+incluidos los ceros finales, tanto en las respuestas REST como en WebSocket.
+Si un valor excede la precisión decimal soportada, se rechaza en vez de
+redondearlo silenciosamente.
+
 Fuentes admitidas: Binance USDⓈ-M Futures (`binance-futures`, compatible con el
 alias `binance`), Binance Spot (`binance-spot`), Twelve Data (`twelvedata`) y
 CoinGecko (`coingecko`). CoinGecko requiere una API key. `/symbols` solo sirve

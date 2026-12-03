@@ -9,8 +9,9 @@ axum = { version = "=0.8.9", features = ["ws"] }
 chrono = { version = "=0.4.45", features = ["serde"] }
 futures-util = "=0.3.34"
 reqwest = { version = "=0.12.28", default-features = false, features = ["json", "rustls-tls"] }
+rust_decimal = { version = "=1.43.0", features = ["macros", "serde-arbitrary-precision", "serde-float"] }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = { version = "=1.0.154", features = ["arbitrary_precision"] }
 tokio = { version = "=1.54.1", features = ["full"] }
 tokio-tungstenite = { version = "=0.30.0", features = ["rustls-tls-webpki-roots"] }
 tracing = "=0.1.44"

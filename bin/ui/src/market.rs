@@ -40,6 +40,27 @@ pub struct Candle {
     pub volume: f64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExactOhlcv {
+    pub open: String,
+    pub high: String,
+    pub low: String,
+    pub close: String,
+    pub volume: String,
+}
+
+impl ExactOhlcv {
+    pub(crate) fn from_candle(candle: Candle) -> Self {
+        Self {
+            open: candle.open.to_string(),
+            high: candle.high.to_string(),
+            low: candle.low.to_string(),
+            close: candle.close.to_string(),
+            volume: candle.volume.to_string(),
+        }
+    }
+}
+
 impl Candle {
     pub fn is_bullish(self) -> bool {
         self.close >= self.open
@@ -66,10 +87,11 @@ pub struct ChartSnapshot {
 }
 
 /// Immutable OHLCV candle and its feed lifecycle metadata.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct BarSnapshot {
     pub timestamp_ms: u64,
     pub candle: Candle,
+    pub exact: ExactOhlcv,
     pub is_final: bool,
 }
 
@@ -111,9 +133,10 @@ pub struct CalculationWorkerConfig {
     pub bar_close_tx: Sender<u64>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct StoredBar {
     candle: Candle,
+    exact: ExactOhlcv,
     is_final: bool,
     is_live: bool,
 }
@@ -196,7 +219,7 @@ pub fn spawn_calculation_worker(config: CalculationWorkerConfig) -> thread::Join
                         history_error: history_error.clone(),
                         bars: bars
                             .values()
-                            .map(|bar| snapshot_bar(&bar.candle, bar.is_final))
+                            .map(|bar| snapshot_bar(&bar.candle, &bar.exact, bar.is_final))
                             .collect::<Vec<_>>()
                             .into(),
                     });
@@ -223,7 +246,7 @@ fn newly_finalized_live_bar(
         return None;
     }
     let data = event.get("data")?;
-    let candle = parse_candle(data)?;
+    let (candle, _) = parse_candle(data)?;
     if candle_is_closed(data)
         && bars
             .get(&candle.timestamp_ms)
@@ -271,7 +294,7 @@ fn live_candle_index(payload: &str) -> Option<(u64, bool)> {
         return None;
     }
     let data = event.get("data")?;
-    let candle = parse_candle(data)?;
+    let (candle, _) = parse_candle(data)?;
     Some((candle.timestamp_ms, candle_is_closed(data)))
 }
 
@@ -319,8 +342,8 @@ fn apply_input(
             let received = candles.len();
             let mut parsed = 0;
             for payload in candles {
-                if let Some(candle) = parse_candle(payload) {
-                    upsert_bar(bars, candle, candle_is_closed(payload), false);
+                if let Some((candle, exact)) = parse_candle(payload) {
+                    upsert_bar(bars, candle, exact, candle_is_closed(payload), false);
                     parsed += 1;
                 }
             }
@@ -363,10 +386,10 @@ fn apply_input(
             if !matches!(event_type, "snapshot" | "candle") {
                 return false;
             }
-            let Some(candle) = event.get("data").and_then(parse_candle) else {
+            let Some((candle, exact)) = event.get("data").and_then(parse_candle) else {
                 return false;
             };
-            upsert_bar(bars, candle, candle_is_closed(&event["data"]), true)
+            upsert_bar(bars, candle, exact, candle_is_closed(&event["data"]), true)
         }
     }
 }
@@ -384,7 +407,7 @@ fn requested_history_limit(requests: &[ChartDataRequest]) -> u64 {
         .clamp(1, MAX_HISTORY_LIMIT)
 }
 
-fn parse_candle(value: &Value) -> Option<Candle> {
+fn parse_candle(value: &Value) -> Option<(Candle, ExactOhlcv)> {
     let timestamp_ms = value_as_u64(value.get("open_time")?)?;
     let candle = Candle {
         timestamp_ms,
@@ -409,7 +432,14 @@ fn parse_candle(value: &Value) -> Option<Candle> {
     {
         return None;
     }
-    Some(candle)
+    let exact = ExactOhlcv {
+        open: value_as_exact_decimal(value.get("open")?)?,
+        high: value_as_exact_decimal(value.get("high")?)?,
+        low: value_as_exact_decimal(value.get("low")?)?,
+        close: value_as_exact_decimal(value.get("close")?)?,
+        volume: value_as_exact_decimal(value.get("volume")?)?,
+    };
+    Some((candle, exact))
 }
 
 fn candle_is_closed(value: &Value) -> bool {
@@ -419,10 +449,11 @@ fn candle_is_closed(value: &Value) -> bool {
         .unwrap_or(false)
 }
 
-fn snapshot_bar(candle: &Candle, is_final: bool) -> BarSnapshot {
+fn snapshot_bar(candle: &Candle, exact: &ExactOhlcv, is_final: bool) -> BarSnapshot {
     BarSnapshot {
         timestamp_ms: candle.timestamp_ms,
         candle: *candle,
+        exact: exact.clone(),
         is_final,
     }
 }
@@ -430,6 +461,7 @@ fn snapshot_bar(candle: &Candle, is_final: bool) -> BarSnapshot {
 fn upsert_bar(
     bars: &mut BTreeMap<u64, StoredBar>,
     candle: Candle,
+    exact: ExactOhlcv,
     is_final: bool,
     is_live: bool,
 ) -> bool {
@@ -441,7 +473,11 @@ fn upsert_bar(
         if current.is_live && !is_live && !is_final {
             return false;
         }
-        if current.candle == candle && current.is_final == is_final && current.is_live == is_live {
+        if current.candle == candle
+            && current.exact == exact
+            && current.is_final == is_final
+            && current.is_live == is_live
+        {
             return false;
         }
     }
@@ -449,11 +485,73 @@ fn upsert_bar(
         timestamp,
         StoredBar {
             candle,
+            exact,
             is_final,
             is_live,
         },
     );
     true
+}
+
+fn value_as_exact_decimal(value: &Value) -> Option<String> {
+    let raw = match value {
+        Value::Number(number) => number.to_string(),
+        Value::String(number) => number.clone(),
+        _ => return None,
+    };
+    expand_decimal_notation(&raw)
+}
+
+fn expand_decimal_notation(value: &str) -> Option<String> {
+    let (mantissa, exponent) = match value.find(['e', 'E']) {
+        Some(index) => (&value[..index], value[index + 1..].parse::<i32>().ok()?),
+        None => (value, 0),
+    };
+    let (sign, mantissa) = match mantissa.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", mantissa.strip_prefix('+').unwrap_or(mantissa)),
+    };
+    let (integer, fraction) = match mantissa.split_once('.') {
+        Some((integer, fraction)) => (integer, fraction),
+        None => (mantissa, ""),
+    };
+    if integer.is_empty()
+        || !integer.bytes().all(|byte| byte.is_ascii_digit())
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits = format!("{integer}{fraction}");
+    let point = i32::try_from(integer.len()).ok()?.checked_add(exponent)?;
+    let expanded = if point <= 0 {
+        format!("0.{}{digits}", "0".repeat(usize::try_from(-point).ok()?))
+    } else if usize::try_from(point).ok()? >= digits.len() {
+        format!(
+            "{digits}{}",
+            "0".repeat(usize::try_from(point).ok()?.saturating_sub(digits.len()))
+        )
+    } else {
+        let point = usize::try_from(point).ok()?;
+        format!("{}.{}", &digits[..point], &digits[point..])
+    };
+    Some(format!("{sign}{expanded}"))
+}
+
+pub fn format_exact_decimal(value: &str) -> String {
+    expand_decimal_notation(value).unwrap_or_else(|| value.to_owned())
+}
+
+pub fn format_numeric_price(value: f64) -> String {
+    let mut formatted = format_exact_decimal(&value.to_string());
+    if let Some(decimal_point) = formatted.find('.') {
+        while formatted.ends_with('0') {
+            formatted.pop();
+        }
+        if formatted.len() == decimal_point + 1 {
+            formatted.pop();
+        }
+    }
+    formatted
 }
 
 fn value_as_u64(value: &Value) -> Option<u64> {
@@ -483,8 +581,8 @@ mod tests {
     use crate::app_log::AppLogger;
 
     use super::{
-        BarSnapshot, CalculationInput, Candle, ChartDataRequest, FeedKey, FeedStatus, apply_input,
-        coalesce_live_snapshots, parse_candle, upsert_bar,
+        BarSnapshot, CalculationInput, Candle, ChartDataRequest, ExactOhlcv, FeedKey, FeedStatus,
+        apply_input, coalesce_live_snapshots, parse_candle, upsert_bar,
     };
 
     fn candle(open_time: u64, close: f64, is_closed: bool) -> serde_json::Value {
@@ -500,6 +598,10 @@ mod tests {
         })
     }
 
+    fn exact(candle: Candle) -> ExactOhlcv {
+        ExactOhlcv::from_candle(candle)
+    }
+
     #[test]
     fn parses_feed_ohlcv_numbers_and_numeric_strings() {
         let payload = json!({
@@ -510,7 +612,7 @@ mod tests {
             "close": 102.0,
             "volume": "12.75",
         });
-        let parsed = parse_candle(&payload).unwrap();
+        let (parsed, exact) = parse_candle(&payload).unwrap();
         assert_eq!(parsed.timestamp_ms, 60_000);
         assert_eq!(
             (
@@ -521,6 +623,50 @@ mod tests {
                 parsed.volume
             ),
             (100.5, 103.0, 99.5, 102.0, 12.75)
+        );
+        assert_eq!(exact.open, "100.5");
+        assert_eq!(exact.close, "102.0");
+        assert_eq!(exact.volume, "12.75");
+    }
+
+    #[test]
+    fn preserves_every_decimal_digit_and_trailing_zero_from_the_api() {
+        let payload = json!({
+            "open_time": 60_000,
+            "open": "0.0000026200",
+            "high": "0.0000026400",
+            "low": "0.0000026100",
+            "close": "0.0000026300",
+            "volume": "12.3400",
+        });
+        let (candle, exact) = parse_candle(&payload).unwrap();
+
+        assert_eq!(candle.close, 0.00000263);
+        assert_eq!(exact.close, "0.0000026300");
+        assert_eq!(exact.volume, "12.3400");
+    }
+
+    #[test]
+    fn preserves_lexical_precision_of_json_numbers() {
+        let payload: serde_json::Value = serde_json::from_str(
+            r#"{"open_time":60000,"open":0.0000026200,"high":0.0000026400,"low":0.0000026100,"close":0.0000026300,"volume":12.3400}"#,
+        )
+        .unwrap();
+        let (_, exact) = parse_candle(&payload).unwrap();
+
+        assert_eq!(exact.close, "0.0000026300");
+        assert_eq!(exact.volume, "12.3400");
+    }
+
+    #[test]
+    fn expands_scientific_notation_without_rounding_or_dropping_zeros() {
+        assert_eq!(
+            super::expand_decimal_notation("2.6300e-6").as_deref(),
+            Some("0.0000026300")
+        );
+        assert_eq!(
+            super::expand_decimal_notation("1.2300e+3").as_deref(),
+            Some("1230.0")
         );
     }
 
@@ -549,10 +695,10 @@ mod tests {
             volume: 7.0,
             ..open
         };
-        assert!(upsert_bar(&mut bars, open, false, true));
-        assert!(upsert_bar(&mut bars, update, false, true));
-        assert!(upsert_bar(&mut bars, update, true, true));
-        assert!(!upsert_bar(&mut bars, open, false, true));
+        assert!(upsert_bar(&mut bars, open, exact(open), false, true));
+        assert!(upsert_bar(&mut bars, update, exact(update), false, true));
+        assert!(upsert_bar(&mut bars, update, exact(update), true, true));
+        assert!(!upsert_bar(&mut bars, open, exact(open), false, true));
         let stored = bars.get(&60_000).unwrap();
         assert_eq!(stored.candle.close, 101.5);
         assert!(stored.is_final);
@@ -574,8 +720,14 @@ mod tests {
             volume: 7.0,
             ..open
         };
-        assert!(upsert_bar(&mut bars, open, false, true));
-        assert!(upsert_bar(&mut bars, final_candle, true, false));
+        assert!(upsert_bar(&mut bars, open, exact(open), false, true));
+        assert!(upsert_bar(
+            &mut bars,
+            final_candle,
+            exact(final_candle),
+            true,
+            false
+        ));
         assert!(bars[&60_000].is_final);
         assert!(!bars[&60_000].is_live);
     }
@@ -596,9 +748,10 @@ mod tests {
             panic!("expected a live update");
         };
         let event: serde_json::Value = serde_json::from_str(payload).unwrap();
-        let parsed = parse_candle(&event["data"]).unwrap();
+        let (parsed, exact) = parse_candle(&event["data"]).unwrap();
         assert_eq!(parsed.timestamp_ms, 60_000);
         assert_eq!(parsed.volume, 12.5);
+        assert_eq!(exact.close, "101.0");
     }
 
     #[test]
@@ -674,6 +827,13 @@ mod tests {
         let bar = BarSnapshot {
             timestamp_ms: candle.timestamp_ms,
             candle,
+            exact: ExactOhlcv {
+                open: "1.0".to_owned(),
+                high: "2.0".to_owned(),
+                low: "0.5".to_owned(),
+                close: "1.5".to_owned(),
+                volume: "10.0".to_owned(),
+            },
             is_final: false,
         };
         assert_eq!(bar.candle.volume, 10.0);
