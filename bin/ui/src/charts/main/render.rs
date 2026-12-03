@@ -246,7 +246,14 @@ pub fn show(
             Color32::BLACK,
         )
     });
-    let chart_rect = ui.available_rect_before_wrap();
+    let available_chart_rect = ui.available_rect_before_wrap();
+    let chart_rect = egui::Rect::from_min_size(
+        available_chart_rect.min,
+        egui::vec2(
+            available_chart_rect.width(),
+            ui.available_height().max(120.0),
+        ),
+    );
     let mut plot = Plot::new(("ohlcv-main", feed_id, chart_id))
         .height(ui.available_height().max(120.0))
         .default_x_bounds(x_min, x_max)
@@ -535,6 +542,12 @@ pub fn show(
 
         plot_ui.response().hover_pos()
     });
+    shared::show_time_tag(
+        ui,
+        &plot_response.transform,
+        plot_response.inner,
+        chart_rect,
+    );
     let crosshair_price = plot_response
         .inner
         .map(|pointer| plot_response.transform.value_from_position(pointer).y)

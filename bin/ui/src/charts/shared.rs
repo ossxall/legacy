@@ -45,6 +45,57 @@ pub(super) fn format_time_axis(
     }
 }
 
+/// Draw the timestamp under the crosshair in the plot's horizontal time axis.
+pub(super) fn show_time_tag(
+    ui: &mut egui::Ui,
+    transform: &egui_plot::PlotTransform,
+    pointer: Option<egui::Pos2>,
+    chart_rect: egui::Rect,
+) {
+    let Some(pointer) = pointer else {
+        return;
+    };
+    let frame = *transform.frame();
+    if !frame.contains(pointer) {
+        return;
+    }
+
+    let axis_rect = egui::Rect::from_min_max(
+        egui::pos2(frame.left(), frame.bottom()),
+        egui::pos2(frame.right(), chart_rect.bottom()),
+    )
+    .intersect(ui.clip_rect());
+    if axis_rect.width() <= 0.0 || axis_rect.height() <= 0.0 {
+        return;
+    }
+
+    let timestamp = transform.value_from_position(pointer).x;
+    let label = format_time_axis(timestamp, &transform.bounds().range_x());
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label, egui::FontId::monospace(11.0), egui::Color32::BLACK);
+    let tag_size = egui::vec2(
+        (galley.size().x + 10.0).min(axis_rect.width()),
+        galley.size().y + 6.0,
+    );
+    let half_width = tag_size.x * 0.5;
+    let center_x = pointer.x.clamp(
+        axis_rect.left() + half_width,
+        axis_rect.right() - half_width,
+    );
+    let tag_rect =
+        egui::Rect::from_center_size(egui::pos2(center_x, axis_rect.center().y), tag_size);
+    let painter = ui.painter().with_clip_rect(axis_rect);
+    painter.rect_filled(tag_rect, 0.0, egui::Color32::from_gray(220));
+    painter.galley(
+        egui::Align2::CENTER_CENTER
+            .anchor_size(tag_rect.center(), galley.size())
+            .min,
+        galley,
+        egui::Color32::BLACK,
+    );
+}
+
 /// Convert days since the Unix epoch to a proleptic Gregorian date.
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let shifted_days = days + 719_468;

@@ -96,8 +96,14 @@ pub fn show(
     let squeeze_on = points_for_state(&data.points, SqueezeState::On);
     let squeeze_off = points_for_state(&data.points, SqueezeState::Off);
 
-    Plot::new(("squeeze", feed_id, chart_id))
-        .height(ui.available_height().max(80.0))
+    let plot_height = ui.available_height().max(80.0);
+    let available_chart_rect = ui.available_rect_before_wrap();
+    let chart_rect = egui::Rect::from_min_size(
+        available_chart_rect.min,
+        egui::vec2(available_chart_rect.width(), plot_height),
+    );
+    let plot_response = Plot::new(("squeeze", feed_id, chart_id))
+        .height(plot_height)
         .default_x_bounds(x_min, x_max)
         .default_y_bounds(-1.0, 1.0)
         .auto_bounds(Vec2b::new(false, true))
@@ -136,7 +142,14 @@ pub fn show(
             add_state_points(plot_ui, "Squeeze activo", squeeze_on, SQUEEZE_ON_COLOR);
             add_state_points(plot_ui, "Squeeze liberado", squeeze_off, SQUEEZE_OFF_COLOR);
             add_divergences(plot_ui, &data.points);
+            plot_ui.response().hover_pos()
         });
+    shared::show_time_tag(
+        ui,
+        &plot_response.transform,
+        plot_response.inner,
+        chart_rect,
+    );
 }
 
 fn show_latest_values(ui: &mut egui::Ui, data: &SqueezeIndicatorData) {

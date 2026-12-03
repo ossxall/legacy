@@ -62,8 +62,14 @@ pub fn show(
         .map(|point| [point.timestamp_ms as f64 / 1_000.0, point.value])
         .collect::<Vec<_>>();
 
-    Plot::new(("rsi", feed_id, chart_id))
-        .height(ui.available_height().max(100.0))
+    let plot_height = ui.available_height().max(100.0);
+    let available_chart_rect = ui.available_rect_before_wrap();
+    let chart_rect = egui::Rect::from_min_size(
+        available_chart_rect.min,
+        egui::vec2(available_chart_rect.width(), plot_height),
+    );
+    let plot_response = Plot::new(("rsi", feed_id, chart_id))
+        .height(plot_height)
         .default_x_bounds(x_min, x_max)
         .default_y_bounds(0.0, 100.0)
         .auto_bounds(Vec2b::new(false, false))
@@ -108,7 +114,14 @@ pub fn show(
                 );
             }
             add_divergences(plot_ui, &data.points);
+            plot_ui.response().hover_pos()
         });
+    shared::show_time_tag(
+        ui,
+        &plot_response.transform,
+        plot_response.inner,
+        chart_rect,
+    );
 }
 
 fn add_divergences(plot_ui: &mut egui_plot::PlotUi<'_>, points: &[RsiPoint]) {
