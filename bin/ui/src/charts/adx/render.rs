@@ -383,25 +383,36 @@ fn calculate_adx_curvature(points: &[AdxPoint], sample_count: usize) -> Option<A
 
     // ADX values are contiguous after their warmup. Walk backward to use only
     // the configured tail, then scan it again without allocating a temporary Vec.
-    let values = || points.iter().rev().filter_map(|point| point.adx);
-    let newest = values().next()?;
-    let oldest = values().nth(sample_count - 1)?;
-    if !oldest.is_finite() || !newest.is_finite() {
+    let values = || {
+        points
+            .iter()
+            .rev()
+            .filter_map(|point| point.adx.map(|adx| (point.time, adx)))
+    };
+    let (newest_time, newest) = values().next()?;
+    let (oldest_time, oldest) = values().nth(sample_count - 1)?;
+    let time_span = newest_time - oldest_time;
+    if !oldest_time.is_finite()
+        || !newest_time.is_finite()
+        || !time_span.is_finite()
+        || time_span <= 0.0
+        || !oldest.is_finite()
+        || !newest.is_finite()
+    {
         return None;
     }
 
-    // Measure vertical distance in ADX points to avoid mixing bar indices
-    // and ADX values as coordinates with incompatible units.
-    let span = (sample_count - 1) as f64;
+    // Measure vertical distance from the chord at each point's actual plot
+    // timestamp, in ADX points. This remains correct when bars have time gaps.
     let adx_change = newest - oldest;
     let mut max_deviation = 0.0_f64;
     let mut max_deviation_index = None;
-    for (reverse_index, value) in values().take(sample_count).enumerate() {
-        if !value.is_finite() {
+    for (reverse_index, (time, value)) in values().take(sample_count).enumerate() {
+        if !time.is_finite() || !value.is_finite() {
             return None;
         }
         let index = sample_count - 1 - reverse_index;
-        let chord_value = oldest + adx_change * index as f64 / span;
+        let chord_value = oldest + adx_change * ((time - oldest_time) / time_span);
         let deviation = value - chord_value;
         let magnitude = deviation.abs();
         if magnitude > max_deviation.abs()
@@ -581,6 +592,38 @@ mod tests {
     }
 
     #[test]
+    fn curvature_uses_actual_plot_timestamps_when_bar_spacing_is_irregular() {
+        let points = [
+            AdxPoint {
+                time: 0.0,
+                adx: Some(0.0),
+                plus_di: None,
+                minus_di: None,
+                downward_reversal: false,
+            },
+            AdxPoint {
+                time: 0.1,
+                adx: Some(0.0),
+                plus_di: None,
+                minus_di: None,
+                downward_reversal: false,
+            },
+            AdxPoint {
+                time: 1.0,
+                adx: Some(10.0),
+                plus_di: None,
+                minus_di: None,
+                downward_reversal: false,
+            },
+        ];
+
+        let curvature = calculate_adx_curvature(&points, 3).unwrap();
+
+        assert!((curvature.deviation_adx + 1.0).abs() < 1.0e-12);
+        assert_eq!(curvature.max_deviation_index, Some(1));
+    }
+
+    #[test]
     fn heat_color_moves_from_adx_purple_to_red_as_deviation_grows() {
         assert_eq!(curvature_heat_strength(0.0), 0.0);
         assert_eq!(curvature_heat_strength(2.5), 0.5);
@@ -633,8 +676,9 @@ mod tests {
     fn adx_points(values: &[f64]) -> Vec<AdxPoint> {
         values
             .iter()
-            .map(|adx| AdxPoint {
-                time: 0.0,
+            .enumerate()
+            .map(|(index, adx)| AdxPoint {
+                time: index as f64,
                 adx: Some(*adx),
                 plus_di: None,
                 minus_di: None,
