@@ -647,6 +647,26 @@ mod tests {
     }
 
     #[test]
+    fn accepts_flat_low_price_ohlcv_from_adabtc() {
+        let payload = json!({
+            "open_time": 1_796_322_660_000_u64,
+            "open": "0.00000243",
+            "high": "0.00000243",
+            "low": "0.00000243",
+            "close": "0.00000243",
+            "volume": "0.00000000",
+            "is_closed": true,
+        });
+
+        let (candle, exact) = parse_candle(&payload).unwrap();
+
+        assert_eq!(candle.close, 0.00000243);
+        assert_eq!(candle.volume, 0.0);
+        assert_eq!(exact.close, "0.00000243");
+        assert_eq!(exact.volume, "0.00000000");
+    }
+
+    #[test]
     fn preserves_lexical_precision_of_json_numbers() {
         let payload: serde_json::Value = serde_json::from_str(
             r#"{"open_time":60000,"open":0.0000026200,"high":0.0000026400,"low":0.0000026100,"close":0.0000026300,"volume":12.3400}"#,

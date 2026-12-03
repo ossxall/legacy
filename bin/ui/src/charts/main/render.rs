@@ -37,6 +37,12 @@ struct VolumeHistogram {
     color: Color32,
 }
 
+struct FlatPriceBounds {
+    base: PlotItemBase,
+    min_price: f64,
+    max_price: f64,
+}
+
 impl PlotItem for VolumeHistogram {
     fn shapes(&self, _ui: &egui::Ui, transform: &PlotTransform, shapes: &mut Vec<Shape>) {
         let frame = transform.frame();
@@ -91,6 +97,44 @@ impl PlotItem for VolumeHistogram {
     fn allow_hover(&self) -> bool {
         false
     }
+}
+
+impl PlotItem for FlatPriceBounds {
+    fn shapes(&self, _ui: &egui::Ui, _transform: &PlotTransform, _shapes: &mut Vec<Shape>) {}
+
+    fn initialize(&mut self, _x_range: RangeInclusive<f64>) {}
+
+    fn color(&self) -> Color32 {
+        Color32::TRANSPARENT
+    }
+
+    fn geometry(&self) -> PlotGeometry<'_> {
+        PlotGeometry::None
+    }
+
+    fn bounds(&self) -> PlotBounds {
+        let mut bounds = PlotBounds::NOTHING;
+        bounds.extend_with_y(self.min_price);
+        bounds.extend_with_y(self.max_price);
+        bounds
+    }
+
+    fn base(&self) -> &PlotItemBase {
+        &self.base
+    }
+
+    fn base_mut(&mut self) -> &mut PlotItemBase {
+        &mut self.base
+    }
+
+    fn allow_hover(&self) -> bool {
+        false
+    }
+}
+
+fn flat_price_bounds(price: f64) -> (f64, f64) {
+    let padding = (price.abs() * 0.0001).max(1e-12);
+    ((price - padding).max(0.0), price + padding)
 }
 
 pub fn show(
@@ -237,6 +281,24 @@ pub fn show(
             bar.candle.timestamp_ms as f64 / 1_000.0
         });
         let visible_bars = &bars[visible_bar_range];
+        let visible_min_price = visible_bars
+            .iter()
+            .map(|bar| bar.candle.low)
+            .fold(f64::INFINITY, f64::min);
+        let visible_max_price = visible_bars
+            .iter()
+            .map(|bar| bar.candle.high)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if !visible_bars.is_empty() && visible_min_price == visible_max_price {
+            let (min_price, max_price) = flat_price_bounds(visible_min_price);
+            // Flat candles have no price range of their own; provide a small
+            // invisible range so auto-bounds can still build a usable Y axis.
+            plot_ui.add(FlatPriceBounds {
+                base: PlotItemBase::new(format!("flat-price-bounds-{chart_id}")),
+                min_price,
+                max_price,
+            });
+        }
         let max_volume = visible_bars
             .iter()
             .map(|bar| bar.candle.volume)
@@ -287,9 +349,6 @@ pub fn show(
             let candle_edge_color = rsi_color.unwrap_or(LIME);
             let body_low = candle.open.min(candle.close);
             let body_high = candle.open.max(candle.close);
-            let body_height = (body_high - body_low).max(candle.open.abs() * 0.000002);
-            let body_low = (body_low + body_high - body_height) * 0.5;
-            let body_high = body_low + body_height;
 
             plot_ui.line(
                 Line::new(
@@ -301,20 +360,37 @@ pub fn show(
                 .allow_hover(false),
             );
 
-            plot_ui.polygon(
-                Polygon::new(
-                    format!("candle-{chart_id}-{index}"),
-                    vec![
-                        [x - half_bar_width, body_low],
-                        [x + half_bar_width, body_low],
-                        [x + half_bar_width, body_high],
-                        [x - half_bar_width, body_high],
-                    ],
-                )
-                .fill_color(body_color)
-                .stroke(Stroke::new(1.0, candle_edge_color))
-                .allow_hover(false),
-            );
+            if body_low == body_high {
+                // Preserve the actual OHLC value instead of inventing a body
+                // height that can disappear at low prices or distort auto-fit.
+                plot_ui.line(
+                    Line::new(
+                        format!("flat-candle-{chart_id}-{index}"),
+                        PlotPoints::from(vec![
+                            [x - half_bar_width, body_low],
+                            [x + half_bar_width, body_high],
+                        ]),
+                    )
+                    .color(candle_edge_color)
+                    .width(1.2)
+                    .allow_hover(false),
+                );
+            } else {
+                plot_ui.polygon(
+                    Polygon::new(
+                        format!("candle-{chart_id}-{index}"),
+                        vec![
+                            [x - half_bar_width, body_low],
+                            [x + half_bar_width, body_low],
+                            [x + half_bar_width, body_high],
+                            [x - half_bar_width, body_high],
+                        ],
+                    )
+                    .fill_color(body_color)
+                    .stroke(Stroke::new(1.0, candle_edge_color))
+                    .allow_hover(false),
+                );
+            }
         }
 
         // Keep the last completed indicator snapshot visible while the worker
@@ -745,9 +821,11 @@ fn reverse_axis_zoom_drag(
 
 #[cfg(test)]
 mod tests {
+    use egui_plot::PlotItem;
+
     use super::{
-        RSI_OVERBOUGHT_COLOR, RSI_OVERSOLD_COLOR, format_live_price, format_price,
-        inverted_axis_zoom_factor, rsi_candle_color,
+        FlatPriceBounds, PlotItemBase, RSI_OVERBOUGHT_COLOR, RSI_OVERSOLD_COLOR, flat_price_bounds,
+        format_live_price, format_price, inverted_axis_zoom_factor, rsi_candle_color,
     };
 
     #[test]
@@ -770,6 +848,25 @@ mod tests {
     fn axis_drag_zoom_direction_is_inverted() {
         assert!(inverted_axis_zoom_factor(10.0) < 1.0);
         assert!(inverted_axis_zoom_factor(-10.0) > 1.0);
+    }
+
+    #[test]
+    fn flat_prices_get_axis_padding_without_changing_candle_values() {
+        let price = 0.00000243;
+        let (min_price, max_price) = flat_price_bounds(price);
+
+        assert!(min_price < price);
+        assert!(max_price > price);
+        assert!((max_price - min_price - price * 0.0002).abs() < 1e-18);
+        assert_eq!(flat_price_bounds(0.0), (0.0, 1e-12));
+
+        let item = FlatPriceBounds {
+            base: PlotItemBase::new("flat-bounds-test".to_owned()),
+            min_price,
+            max_price,
+        };
+        assert!(item.bounds().is_valid_y());
+        assert!(!item.bounds().is_valid_x());
     }
 
     #[test]
