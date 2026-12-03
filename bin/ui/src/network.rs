@@ -423,6 +423,7 @@ fn history_query_params_with_market_target(
     } else {
         feed_coingecko_pool_query(key)
     });
+    query.extend(symbol_metadata_query(key));
     query
 }
 
@@ -595,6 +596,7 @@ fn websocket_url(base_url: &str, key: &FeedKey, market_fallback: bool) -> String
     } else {
         feed_coingecko_pool_query(key)
     });
+    query.extend(symbol_metadata_query(key));
     let query = query
         .into_iter()
         .map(|(name, value)| format!("{}={}", query_encode(&name), query_encode(&value)))
@@ -616,6 +618,13 @@ fn coingecko_pool_query(key: &FeedKey) -> Vec<(String, String)> {
         query.push(("provider_id".to_owned(), provider_id.clone()));
     }
     query
+}
+
+fn symbol_metadata_query(key: &FeedKey) -> Vec<(String, String)> {
+    key.symbol_metadata
+        .as_ref()
+        .map(|payload| vec![("symbol_metadata".to_owned(), payload.clone())])
+        .unwrap_or_default()
 }
 
 fn feed_coingecko_pool_query(key: &FeedKey) -> Vec<(String, String)> {
@@ -748,6 +757,7 @@ mod tests {
             provider_id: None,
             network: None,
             pool_address: None,
+            symbol_metadata: None,
         }
     }
 
@@ -784,7 +794,12 @@ mod tests {
             provider_id: Some("wrapped-ether".to_owned()),
             network: Some("eth".to_owned()),
             pool_address: Some("0x1234".to_owned()),
+            symbol_metadata: Some(
+                r#"{"rank":1,"symbol":"WETHUSDC","source_data":{"market_cap":123.5}}"#.to_owned(),
+            ),
         };
+        let expected_metadata =
+            r#"{"rank":1,"symbol":"WETHUSDC","source_data":{"market_cap":123.5}}"#;
 
         assert_eq!(
             history_query_params(&test_key(), 250),
@@ -804,6 +819,13 @@ mod tests {
             ]
         );
         let history_query = history_query_params(&key, 250);
+        assert!(
+            history_query.contains(&("symbol_metadata".to_owned(), expected_metadata.to_owned()))
+        );
+        assert!(
+            market_history_query_params(&key, 250)
+                .contains(&("symbol_metadata".to_owned(), expected_metadata.to_owned()))
+        );
         assert!(history_query.contains(&("network".to_owned(), "eth".to_owned())));
         assert!(history_query.contains(&("pool_address".to_owned(), "0x1234".to_owned())));
         assert!(
@@ -814,7 +836,41 @@ mod tests {
             market_websocket_url("ws://localhost/live/market/ws", &key)
                 .contains("network=eth&pool_address=0x1234&provider_id=wrapped-ether")
         );
+        assert!(feed_websocket_url("ws://localhost/live/feed/ws", &key).contains(
+            "symbol_metadata=%7B%22rank%22%3A1%2C%22symbol%22%3A%22WETHUSDC%22%2C%22source_data%22%3A%7B%22market_cap%22%3A123.5%7D%7D"
+        ));
+        assert!(market_websocket_url("ws://localhost/live/market/ws", &key).contains(
+            "symbol_metadata=%7B%22rank%22%3A1%2C%22symbol%22%3A%22WETHUSDC%22%2C%22source_data%22%3A%7B%22market_cap%22%3A123.5%7D%7D"
+        ));
         assert!(market_fallback_message(&key).contains("pool eth:0x1234 de /symbols"));
+    }
+
+    #[test]
+    fn sends_the_selected_symbol_payload_to_feed_and_market_for_every_source() {
+        let payload =
+            r#"{"rank":7,"symbol":"BTCUSDT","source_data":{"provider":{"field":"value"}}}"#;
+        let encoded_payload = "symbol_metadata=%7B%22rank%22%3A7%2C%22symbol%22%3A%22BTCUSDT%22%2C%22source_data%22%3A%7B%22provider%22%3A%7B%22field%22%3A%22value%22%7D%7D%7D";
+
+        for source in ["binance", "coingecko"] {
+            let key = FeedKey {
+                source: source.to_owned(),
+                symbol: "BTCUSDT".to_owned(),
+                timeframe: "1m".to_owned(),
+                provider_id: None,
+                network: None,
+                pool_address: None,
+                symbol_metadata: Some(payload.to_owned()),
+            };
+
+            for params in [
+                history_query_params(&key, 100),
+                market_history_query_params(&key, 100),
+            ] {
+                assert!(params.contains(&("symbol_metadata".to_owned(), payload.to_owned())));
+            }
+            assert!(feed_websocket_url("ws://localhost/feed", &key).contains(encoded_payload));
+            assert!(market_websocket_url("ws://localhost/market", &key).contains(encoded_payload));
+        }
     }
 
     #[test]

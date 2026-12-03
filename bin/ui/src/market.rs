@@ -27,6 +27,7 @@ pub struct FeedKey {
     pub provider_id: Option<String>,
     pub network: Option<String>,
     pub pool_address: Option<String>,
+    pub symbol_metadata: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -609,6 +610,7 @@ mod tests {
             provider_id: None,
             network: None,
             pool_address: None,
+            symbol_metadata: None,
         };
         let logger = AppLogger::new(egui::Context::default());
         let mut bars = BTreeMap::new();

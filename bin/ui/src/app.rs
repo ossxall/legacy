@@ -118,6 +118,9 @@ fn feed_key_from_catalog(
         provider_id: metadata.and_then(|record| record.provider_id.clone()),
         network: metadata.and_then(|record| record.network.clone()),
         pool_address: metadata.and_then(|record| record.pool_address.clone()),
+        symbol_metadata: metadata
+            .and_then(|record| record.raw_payload.as_ref())
+            .map(serde_json::Value::to_string),
     }
 }
 
@@ -1650,11 +1653,13 @@ mod tests {
                 ]
                 .into(),
                 records: Vec::new().into(),
+                response_payload: None,
             },
             coingecko: SourceCatalog {
                 status: CatalogStatus::Loading,
                 symbols: Vec::<String>::new().into(),
                 records: Vec::new().into(),
+                response_payload: None,
             },
         };
         assert_eq!(
@@ -1675,22 +1680,37 @@ mod tests {
 
     #[test]
     fn symbol_choices_match_the_coingecko_catalog() {
+        let symbol_payload = serde_json::json!({
+            "rank": 1,
+            "symbol": "WETHUSDC",
+            "market_cap": 123.5,
+            "provider_id": "wrapped-ether",
+            "network": "eth",
+            "pool_address": "0x1234",
+            "source_data": {"coingecko_market": {"current_price": 1.5}},
+        });
         let catalog = SymbolCatalog {
             binance: SourceCatalog {
                 status: CatalogStatus::Loading,
                 symbols: Vec::<String>::new().into(),
                 records: Vec::new().into(),
+                response_payload: None,
             },
             coingecko: SourceCatalog {
                 status: CatalogStatus::Ready,
                 symbols: vec!["WETHUSDC".to_owned(), "BTCUSDC".to_owned()].into(),
                 records: vec![SymbolMetadata {
+                    rank: Some(1),
                     symbol: "WETHUSDC".to_owned(),
+                    market_cap: Some(123.5),
                     provider_id: Some("wrapped-ether".to_owned()),
                     network: Some("eth".to_owned()),
                     pool_address: Some("0x1234".to_owned()),
+                    source_data: None,
+                    raw_payload: Some(symbol_payload.clone()),
                 }]
                 .into(),
+                response_payload: None,
             },
         };
 
@@ -1709,6 +1729,10 @@ mod tests {
         assert_eq!(feed_key.provider_id.as_deref(), Some("wrapped-ether"));
         assert_eq!(feed_key.network.as_deref(), Some("eth"));
         assert_eq!(feed_key.pool_address.as_deref(), Some("0x1234"));
+        assert_eq!(
+            feed_key.symbol_metadata,
+            Some(symbol_payload.to_string())
+        );
     }
 
     #[test]
@@ -1718,11 +1742,13 @@ mod tests {
                 status: CatalogStatus::Loading,
                 symbols: Vec::<String>::new().into(),
                 records: Vec::new().into(),
+                response_payload: None,
             },
             coingecko: SourceCatalog {
                 status: CatalogStatus::Ready,
                 symbols: vec!["FIGR_HELOC".to_owned()].into(),
                 records: Vec::new().into(),
+                response_payload: None,
             },
         };
         let symbol = symbols_for_source("coingecko", &catalog)[0];

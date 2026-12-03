@@ -2,6 +2,7 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use eframe::egui;
 use serde::Deserialize;
+use serde_json::Value;
 use tokio::{sync::watch, time};
 
 use crate::app_log::AppLogger;
@@ -18,22 +19,31 @@ pub enum CatalogStatus {
     Unavailable,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SourceCatalog {
     pub status: CatalogStatus,
     pub symbols: Arc<[String]>,
     pub records: Arc<[SymbolMetadata]>,
+    pub response_payload: Option<Arc<Value>>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct SymbolMetadata {
+    #[serde(default)]
+    pub rank: Option<u32>,
     pub symbol: String,
+    #[serde(default)]
+    pub market_cap: Option<f64>,
     #[serde(default)]
     pub provider_id: Option<String>,
     #[serde(default)]
     pub network: Option<String>,
     #[serde(default)]
     pub pool_address: Option<String>,
+    #[serde(default)]
+    pub source_data: Option<Value>,
+    #[serde(skip)]
+    pub raw_payload: Option<Value>,
 }
 
 impl SourceCatalog {
@@ -42,6 +52,7 @@ impl SourceCatalog {
             status: CatalogStatus::Loading,
             symbols: Arc::from([]),
             records: Arc::from([]),
+            response_payload: None,
         }
     }
 
@@ -50,30 +61,42 @@ impl SourceCatalog {
             status: CatalogStatus::Unavailable,
             symbols: Arc::from([]),
             records: Arc::from([]),
+            response_payload: None,
         }
     }
 
-    fn empty() -> Self {
+    fn empty(response_payload: Arc<Value>) -> Self {
         Self {
             status: CatalogStatus::Empty,
             symbols: Arc::from([]),
             records: Arc::from([]),
+            response_payload: Some(response_payload),
         }
     }
 
-    fn ready(symbols: Arc<[String]>, records: Arc<[SymbolMetadata]>) -> Self {
+    fn ready(
+        symbols: Arc<[String]>,
+        records: Arc<[SymbolMetadata]>,
+        response_payload: Arc<Value>,
+    ) -> Self {
         Self {
             status: CatalogStatus::Ready,
             symbols,
             records,
+            response_payload: Some(response_payload),
         }
     }
 
-    fn stale(symbols: Arc<[String]>, records: Arc<[SymbolMetadata]>) -> Self {
+    fn stale(
+        symbols: Arc<[String]>,
+        records: Arc<[SymbolMetadata]>,
+        response_payload: Option<Arc<Value>>,
+    ) -> Self {
         Self {
             status: CatalogStatus::Stale,
             symbols,
             records,
+            response_payload,
         }
     }
 
@@ -87,7 +110,7 @@ impl SourceCatalog {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SymbolCatalog {
     pub binance: SourceCatalog,
     pub coingecko: SourceCatalog,
@@ -124,6 +147,8 @@ struct SymbolsResponse {
     symbols: Vec<String>,
     #[serde(default)]
     records: Vec<SymbolMetadata>,
+    #[serde(skip)]
+    payload: Value,
 }
 
 pub async fn run_catalog_worker(
@@ -149,6 +174,7 @@ pub async fn run_catalog_worker(
                 .clone();
             let next = match fetch_symbols(&client, &endpoint_url, source).await {
                 Ok(response) if !response.symbols.is_empty() => {
+                    let response_payload = Arc::new(response.payload.clone());
                     let symbols: Arc<[String]> = response.symbols.into();
                     let records: Arc<[SymbolMetadata]> = response.records.into();
                     let recovered = warned.remove(source);
@@ -172,16 +198,16 @@ pub async fn run_catalog_worker(
                         };
                         logger.info(None, message);
                     }
-                    SourceCatalog::ready(symbols, records)
+                    SourceCatalog::ready(symbols, records, response_payload)
                 }
-                Ok(_) => {
+                Ok(response) => {
                     if warned.insert(source) {
                         logger.warning(
                             None,
                             format!("El catálogo de {source} está vacío; revisa su configuración en symbols"),
                         );
                     }
-                    SourceCatalog::empty()
+                    SourceCatalog::empty(Arc::new(response.payload))
                 }
                 Err(error) => {
                     if warned.insert(source) {
@@ -193,7 +219,11 @@ pub async fn run_catalog_worker(
                     if previous.symbols.is_empty() {
                         SourceCatalog::unavailable()
                     } else {
-                        SourceCatalog::stale(previous.symbols, previous.records)
+                        SourceCatalog::stale(
+                            previous.symbols,
+                            previous.records,
+                            previous.response_payload,
+                        )
                     }
                 }
             };
@@ -233,8 +263,9 @@ async fn fetch_symbols(
 }
 
 fn parse_symbols_response(body: &str, expected_source: &str) -> Result<SymbolsResponse, String> {
-    let response: SymbolsResponse =
-        serde_json::from_str(body).map_err(|error| error.to_string())?;
+    let payload: Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
+    let mut response: SymbolsResponse =
+        serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
     if response.source != expected_source {
         return Err(format!(
             "el endpoint devolvió la fuente «{}» en lugar de «{expected_source}»",
@@ -242,12 +273,20 @@ fn parse_symbols_response(body: &str, expected_source: &str) -> Result<SymbolsRe
         ));
     }
 
+    if let Some(raw_records) = payload.get("records").and_then(Value::as_array) {
+        for (record, raw_record) in response.records.iter_mut().zip(raw_records) {
+            record.raw_payload = Some(raw_record.clone());
+        }
+    }
+    response.payload = payload;
     Ok(response)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{CatalogStatus, SymbolCatalog, parse_symbols_response};
+    use serde_json::json;
+    use std::sync::Arc;
 
     #[test]
     fn parses_binance_catalog_and_preserves_provider_order_and_duplicates() {
@@ -308,7 +347,7 @@ mod tests {
     #[test]
     fn parses_coingecko_pool_metadata_for_later_market_requests() {
         let response = parse_symbols_response(
-            r#"{"source":"coingecko","count":1,"symbols":["WETHUSDC"],"records":[{"rank":1,"symbol":"WETHUSDC","provider_id":"wrapped-ether","network":"eth","pool_address":"0x1234"}]}"#,
+            r#"{"source":"coingecko","count":1,"symbols":["WETHUSDC"],"records":[{"rank":1,"symbol":"WETHUSDC","market_cap":123.5,"provider_id":"wrapped-ether","network":"eth","pool_address":"0x1234","source_data":{"coingecko_market":{"current_price":1.5},"coingecko_pools":{"data":[{"id":"eth_0x1234"}]}},"provider_metadata":{"future_field":true}}],"requested_top_n":100,"updated_at":"2026-12-02T00:00:00+00:00","service_metadata":{"version":1}}"#,
             "coingecko",
         )
         .unwrap();
@@ -320,6 +359,31 @@ mod tests {
         );
         assert_eq!(response.records[0].network.as_deref(), Some("eth"));
         assert_eq!(response.records[0].pool_address.as_deref(), Some("0x1234"));
+        assert_eq!(response.records[0].rank, Some(1));
+        assert_eq!(response.records[0].market_cap, Some(123.5));
+        assert_eq!(
+            response.records[0].source_data,
+            Some(json!({
+                "coingecko_market": {"current_price": 1.5},
+                "coingecko_pools": {"data": [{"id": "eth_0x1234"}]}
+            }))
+        );
+        assert_eq!(
+            response.records[0].raw_payload.as_ref().unwrap()["provider_metadata"],
+            json!({"future_field": true})
+        );
+        assert_eq!(
+            response.payload["records"][0]["source_data"],
+            response.records[0].source_data.clone().unwrap()
+        );
+        assert_eq!(
+            response.payload["records"][0]["provider_metadata"],
+            json!({"future_field": true})
+        );
+        assert_eq!(response.payload["service_metadata"], json!({"version": 1}));
+        assert_eq!(response.payload["count"], 1);
+        assert_eq!(response.payload["requested_top_n"], 100);
+        assert_eq!(response.payload["updated_at"], "2026-12-02T00:00:00+00:00");
     }
 
     #[test]
@@ -328,19 +392,28 @@ mod tests {
             vec!["DUP".to_owned(), "DUP".to_owned()].into(),
             vec![
                 super::SymbolMetadata {
+                    rank: Some(1),
                     symbol: "DUP".to_owned(),
+                    market_cap: None,
                     provider_id: Some("first-coin".to_owned()),
                     network: None,
                     pool_address: None,
+                    source_data: None,
+                    raw_payload: None,
                 },
                 super::SymbolMetadata {
+                    rank: Some(2),
                     symbol: "DUP".to_owned(),
+                    market_cap: None,
                     provider_id: Some("second-coin".to_owned()),
                     network: Some("eth".to_owned()),
                     pool_address: Some("0x1234".to_owned()),
+                    source_data: None,
+                    raw_payload: None,
                 },
             ]
             .into(),
+            Arc::new(json!({})),
         );
 
         assert_eq!(
