@@ -27,7 +27,7 @@ class SymbolsServerTests(unittest.TestCase):
         )
         store.replace_source(
             "coingecko",
-            [service.SymbolRecord(1, "bTc", 100.0, "bitcoin")],
+            [service.SymbolRecord(1, "fIgR_HeLoC", 100.0, "figure-heloc")],
             1,
         )
         self.http_server = ThreadingHTTPServer(
@@ -48,11 +48,11 @@ class SymbolsServerTests(unittest.TestCase):
         with urlopen(f"{self.base_url}{path}", timeout=5) as response:
             return json.loads(response.read().decode("utf-8"))
 
-    def test_lists_a_source_without_changing_symbol_format(self) -> None:
+    def test_lists_coin_symbols_without_changing_their_case(self) -> None:
         response = self.get_json("/symbols?source=coingecko")
 
         self.assertEqual(response["source"], "coingecko")
-        self.assertEqual(response["symbols"], ["bTc"])
+        self.assertEqual(response["symbols"], ["fIgR_HeLoC"])
         self.assertEqual(response["count"], 1)
         self.assertEqual(response["requested_top_n"], 1)
         self.assertIsNotNone(response["updated_at"])
@@ -66,7 +66,7 @@ class SymbolsServerTests(unittest.TestCase):
         response = self.get_json("/symbols")
 
         self.assertEqual(response["binance"]["symbols"], ["BTCUSDT", "ETHUSDT"])
-        self.assertEqual(response["coingecko"]["symbols"], ["bTc"])
+        self.assertEqual(response["coingecko"]["symbols"], ["fIgR_HeLoC"])
 
     def test_readiness_endpoint_checks_the_store(self) -> None:
         self.assertEqual(self.get_json("/readyz"), {"status": "ready"})

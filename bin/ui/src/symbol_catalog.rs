@@ -14,6 +14,7 @@ pub enum CatalogStatus {
     Loading,
     Ready,
     Stale,
+    Empty,
     Unavailable,
 }
 
@@ -21,6 +22,18 @@ pub enum CatalogStatus {
 pub struct SourceCatalog {
     pub status: CatalogStatus,
     pub symbols: Arc<[String]>,
+    pub records: Arc<[SymbolMetadata]>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct SymbolMetadata {
+    pub symbol: String,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub network: Option<String>,
+    #[serde(default)]
+    pub pool_address: Option<String>,
 }
 
 impl SourceCatalog {
@@ -28,6 +41,7 @@ impl SourceCatalog {
         Self {
             status: CatalogStatus::Loading,
             symbols: Arc::from([]),
+            records: Arc::from([]),
         }
     }
 
@@ -35,21 +49,41 @@ impl SourceCatalog {
         Self {
             status: CatalogStatus::Unavailable,
             symbols: Arc::from([]),
+            records: Arc::from([]),
         }
     }
 
-    fn ready(symbols: Arc<[String]>) -> Self {
+    fn empty() -> Self {
+        Self {
+            status: CatalogStatus::Empty,
+            symbols: Arc::from([]),
+            records: Arc::from([]),
+        }
+    }
+
+    fn ready(symbols: Arc<[String]>, records: Arc<[SymbolMetadata]>) -> Self {
         Self {
             status: CatalogStatus::Ready,
             symbols,
+            records,
         }
     }
 
-    fn stale(symbols: Arc<[String]>) -> Self {
+    fn stale(symbols: Arc<[String]>, records: Arc<[SymbolMetadata]>) -> Self {
         Self {
             status: CatalogStatus::Stale,
             symbols,
+            records,
         }
+    }
+
+    pub fn record_for_symbol(&self, symbol: &str) -> Option<&SymbolMetadata> {
+        self.records
+            .iter()
+            .find(|record| {
+                record.symbol == symbol && record.network.is_some() && record.pool_address.is_some()
+            })
+            .or_else(|| self.records.iter().find(|record| record.symbol == symbol))
     }
 }
 
@@ -84,10 +118,12 @@ impl SymbolCatalog {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct SymbolsResponse {
     source: String,
     symbols: Vec<String>,
+    #[serde(default)]
+    records: Vec<SymbolMetadata>,
 }
 
 pub async fn run_catalog_worker(
@@ -112,32 +148,40 @@ pub async fn run_catalog_worker(
                 .expect("catalog source is supported")
                 .clone();
             let next = match fetch_symbols(&client, &endpoint_url, source).await {
-                Ok(symbols) if !symbols.is_empty() => {
-                    let symbols: Arc<[String]> = symbols.into();
+                Ok(response) if !response.symbols.is_empty() => {
+                    let symbols: Arc<[String]> = response.symbols.into();
+                    let records: Arc<[SymbolMetadata]> = response.records.into();
                     let recovered = warned.remove(source);
-                    if previous.symbols.as_ref() != symbols.as_ref() || recovered {
-                        logger.info(
-                            None,
+                    if previous.symbols.as_ref() != symbols.as_ref()
+                        || previous.records.as_ref() != records.as_ref()
+                        || recovered
+                    {
+                        let pool_count = records
+                            .iter()
+                            .filter(|record| {
+                                record.network.is_some() && record.pool_address.is_some()
+                            })
+                            .count();
+                        let message = if source == "coingecko" {
                             format!(
-                                "Catálogo {source} cargado: {} símbolos",
+                                "Catálogo {source} cargado: {} símbolos, {pool_count} con pool",
                                 symbols.len()
-                            ),
-                        );
+                            )
+                        } else {
+                            format!("Catálogo {source} cargado: {} símbolos", symbols.len())
+                        };
+                        logger.info(None, message);
                     }
-                    SourceCatalog::ready(symbols)
+                    SourceCatalog::ready(symbols, records)
                 }
                 Ok(_) => {
                     if warned.insert(source) {
                         logger.warning(
                             None,
-                            format!("El endpoint de symbols aún no tiene datos para {source}; reintentando"),
+                            format!("El catálogo de {source} está vacío; revisa su configuración en symbols"),
                         );
                     }
-                    if previous.symbols.is_empty() {
-                        SourceCatalog::unavailable()
-                    } else {
-                        SourceCatalog::stale(previous.symbols)
-                    }
+                    SourceCatalog::empty()
                 }
                 Err(error) => {
                     if warned.insert(source) {
@@ -149,7 +193,7 @@ pub async fn run_catalog_worker(
                     if previous.symbols.is_empty() {
                         SourceCatalog::unavailable()
                     } else {
-                        SourceCatalog::stale(previous.symbols)
+                        SourceCatalog::stale(previous.symbols, previous.records)
                     }
                 }
             };
@@ -175,7 +219,7 @@ async fn fetch_symbols(
     client: &reqwest::Client,
     endpoint_url: &str,
     source: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<SymbolsResponse, String> {
     let response = client
         .get(endpoint_url)
         .query(&[("source", source)])
@@ -188,7 +232,7 @@ async fn fetch_symbols(
     parse_symbols_response(&body, source)
 }
 
-fn parse_symbols_response(body: &str, expected_source: &str) -> Result<Vec<String>, String> {
+fn parse_symbols_response(body: &str, expected_source: &str) -> Result<SymbolsResponse, String> {
     let response: SymbolsResponse =
         serde_json::from_str(body).map_err(|error| error.to_string())?;
     if response.source != expected_source {
@@ -198,7 +242,7 @@ fn parse_symbols_response(body: &str, expected_source: &str) -> Result<Vec<Strin
         ));
     }
 
-    Ok(response.symbols)
+    Ok(response)
 }
 
 #[cfg(test)]
@@ -213,14 +257,16 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(symbols, ["BTCUSDT", "ETHUSDT", "BTCUSDT"]);
+        assert_eq!(symbols.symbols, ["BTCUSDT", "ETHUSDT", "BTCUSDT"]);
     }
 
     #[test]
     fn rejects_a_catalog_for_an_unsupported_source() {
-        let error =
-            parse_symbols_response(r#"{"source":"coingecko","count":1,"symbols":["btc"]}"#, "binance")
-                .unwrap_err();
+        let error = parse_symbols_response(
+            r#"{"source":"coingecko","count":1,"symbols":["btc"]}"#,
+            "binance",
+        )
+        .unwrap_err();
 
         assert!(error.contains("binance"));
     }
@@ -231,18 +277,77 @@ mod tests {
 
         assert_eq!(catalog.binance.status, CatalogStatus::Loading);
         assert!(catalog.binance.symbols.is_empty());
+        assert!(catalog.binance.records.is_empty());
         assert_eq!(catalog.coingecko.status, CatalogStatus::Loading);
         assert!(catalog.coingecko.symbols.is_empty());
+        assert!(catalog.coingecko.records.is_empty());
     }
 
     #[test]
     fn parses_coingecko_catalog_as_an_independent_source() {
         let symbols = parse_symbols_response(
-            r#"{"source":"coingecko","count":3,"symbols":["btc","eth","btc"]}"#,
+            r#"{"source":"coingecko","count":3,"symbols":["WETHUSDC","BTCUSDC","WETHUSDC"]}"#,
             "coingecko",
         )
         .unwrap();
 
-        assert_eq!(symbols, ["btc", "eth", "btc"]);
+        assert_eq!(symbols.symbols, ["WETHUSDC", "BTCUSDC", "WETHUSDC"]);
+    }
+
+    #[test]
+    fn preserves_symbols_exactly_as_returned_by_the_service() {
+        let response = parse_symbols_response(
+            r#"{"source":"coingecko","count":1,"symbols":["FIGR_HELOC"]}"#,
+            "coingecko",
+        )
+        .unwrap();
+
+        assert_eq!(response.symbols, ["FIGR_HELOC"]);
+    }
+
+    #[test]
+    fn parses_coingecko_pool_metadata_for_later_market_requests() {
+        let response = parse_symbols_response(
+            r#"{"source":"coingecko","count":1,"symbols":["WETHUSDC"],"records":[{"rank":1,"symbol":"WETHUSDC","provider_id":"wrapped-ether","network":"eth","pool_address":"0x1234"}]}"#,
+            "coingecko",
+        )
+        .unwrap();
+
+        assert_eq!(response.records.len(), 1);
+        assert_eq!(
+            response.records[0].provider_id.as_deref(),
+            Some("wrapped-ether")
+        );
+        assert_eq!(response.records[0].network.as_deref(), Some("eth"));
+        assert_eq!(response.records[0].pool_address.as_deref(), Some("0x1234"));
+    }
+
+    #[test]
+    fn selects_a_pool_metadata_record_when_tickers_are_duplicated() {
+        let catalog = super::SourceCatalog::ready(
+            vec!["DUP".to_owned(), "DUP".to_owned()].into(),
+            vec![
+                super::SymbolMetadata {
+                    symbol: "DUP".to_owned(),
+                    provider_id: Some("first-coin".to_owned()),
+                    network: None,
+                    pool_address: None,
+                },
+                super::SymbolMetadata {
+                    symbol: "DUP".to_owned(),
+                    provider_id: Some("second-coin".to_owned()),
+                    network: Some("eth".to_owned()),
+                    pool_address: Some("0x1234".to_owned()),
+                },
+            ]
+            .into(),
+        );
+
+        assert_eq!(
+            catalog
+                .record_for_symbol("DUP")
+                .and_then(|record| record.provider_id.as_deref()),
+            Some("second-coin")
+        );
     }
 }

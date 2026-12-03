@@ -7,6 +7,11 @@ spec:
     - web
   routes:
     - kind: Rule
+      match: PathPrefix(`/live/market`)
+      services:
+        - name: market
+          port: 8789
+    - kind: Rule
       match: PathPrefix(`/live/feed`) && Query(`source`, `binance`) && Query(`symbol`, `BTCUSDT`)
       services:
         - name: feed-binance-btcusdt
@@ -20,11 +25,6 @@ spec:
       match: PathPrefix(`/live/feed`) && Query(`source`, `twelvedata`) && Query(`symbol`, `EUR/USD`)
       services:
         - name: feed-twelvedata-eurusd
-          port: 8788
-    - kind: Rule
-      match: PathPrefix(`/live/feed`) && Query(`source`, `coingecko`) && Query(`symbol`, `WETHUSDC`)
-      services:
-        - name: feed-coingecko-wethusdc
           port: 8788
     - kind: Rule
       match: PathPrefix(`/symbols`)

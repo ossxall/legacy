@@ -13,6 +13,8 @@ const LOCAL_DEV_ENV_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.env.dev"
 pub struct UiConfig {
     pub feed_url: String,
     pub feed_websocket_url: Option<String>,
+    pub market_url: Option<String>,
+    pub market_websocket_url: Option<String>,
     pub symbols_url: String,
     pub symbol: String,
 }
@@ -23,6 +25,8 @@ impl UiConfig {
         Ok(Self {
             feed_url: env_value("UI_FEED_URL", "http://127.0.0.1:8788", &local_env),
             feed_websocket_url: env_value_opt("UI_FEED_WEBSOCKET_URL", &local_env),
+            market_url: env_value_opt("UI_MARKET_URL", &local_env),
+            market_websocket_url: env_value_opt("UI_MARKET_WEBSOCKET_URL", &local_env),
             symbols_url: env_value(
                 "UI_SYMBOLS_URL",
                 "http://127.0.0.1:8790/symbols",
@@ -134,6 +138,7 @@ mod tests {
 UI_SYMBOL=ethusdt # inline comment
 export UI_FEED_URL='http://localhost:8788'
 UI_FEED_WEBSOCKET_URL="ws://localhost:8788/live/feed/ws"
+UI_MARKET_URL=http://localhost:8789
 UI_SYMBOLS_URL=http://localhost:8790/symbols
 "#,
         )
@@ -144,10 +149,8 @@ UI_SYMBOLS_URL=http://localhost:8790/symbols
             values["UI_FEED_WEBSOCKET_URL"],
             "ws://localhost:8788/live/feed/ws"
         );
-        assert_eq!(
-            values["UI_SYMBOLS_URL"],
-            "http://localhost:8790/symbols"
-        );
+        assert_eq!(values["UI_MARKET_URL"], "http://localhost:8789");
+        assert_eq!(values["UI_SYMBOLS_URL"], "http://localhost:8790/symbols");
     }
 
     #[test]

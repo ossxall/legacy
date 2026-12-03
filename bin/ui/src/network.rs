@@ -92,8 +92,11 @@ impl NetworkRuntime {
         logger.info(
             None,
             format!(
-                "Endpoints de bin/feed: history {} · WebSocket {}",
-                endpoints.history_url, endpoints.websocket_url
+                "Endpoints OHLCV: feed history {} / WebSocket {}; market fallback history {} / WebSocket {}",
+                endpoints.history_url,
+                endpoints.websocket_url,
+                endpoints.market_history_url,
+                endpoints.market_websocket_url
             ),
         );
         runtime.spawn(network_manager(receiver, endpoints, logger.clone()));
@@ -115,27 +118,46 @@ impl NetworkRuntime {
 struct Endpoints {
     history_url: String,
     websocket_url: String,
+    market_history_url: String,
+    market_websocket_url: String,
 }
 
 impl Endpoints {
     fn from_config(config: &UiConfig) -> Self {
         let base_url = config.feed_url.trim_end_matches('/');
         let history_url = format!("{base_url}/live/feed/klines");
-        let websocket_url = config.feed_websocket_url.clone().unwrap_or_else(|| {
-            let websocket_base = if let Some(rest) = base_url.strip_prefix("https://") {
-                format!("wss://{rest}")
-            } else if let Some(rest) = base_url.strip_prefix("http://") {
-                format!("ws://{rest}")
-            } else {
-                base_url.to_string()
-            };
-            format!("{websocket_base}/live/feed/ws")
-        });
+        let websocket_url = config
+            .feed_websocket_url
+            .clone()
+            .unwrap_or_else(|| websocket_endpoint(base_url, "/live/feed/ws"));
+        let market_base = config
+            .market_url
+            .as_deref()
+            .unwrap_or(base_url)
+            .trim_end_matches('/');
+        let market_history_url = format!("{market_base}/live/market/klines");
+        let market_websocket_url = config
+            .market_websocket_url
+            .clone()
+            .unwrap_or_else(|| websocket_endpoint(market_base, "/live/market/ws"));
         Self {
             history_url,
             websocket_url,
+            market_history_url,
+            market_websocket_url,
         }
     }
+}
+
+fn websocket_endpoint(base_url: &str, path: &str) -> String {
+    let websocket_base = if let Some(rest) = base_url.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = base_url.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        base_url.to_string()
+    };
+    format!("{websocket_base}{path}")
 }
 
 struct FeedSession {
@@ -205,6 +227,7 @@ async fn network_manager(
                     let task = spawn_history_request(
                         client.clone(),
                         endpoints.history_url.clone(),
+                        endpoints.market_history_url.clone(),
                         feed.key.clone(),
                         limit,
                         feed.calculation_tx.clone(),
@@ -224,6 +247,7 @@ async fn network_manager(
                     let task = spawn_history_request(
                         client.clone(),
                         endpoints.history_url.clone(),
+                        endpoints.market_history_url.clone(),
                         feed.key.clone(),
                         history_limit,
                         feed.calculation_tx.clone(),
@@ -307,6 +331,7 @@ fn stop_live_subscription(feed: &mut FeedSession) {
 fn spawn_history_request(
     client: reqwest::Client,
     history_url: String,
+    market_history_url: String,
     key: FeedKey,
     history_limit: u64,
     calculation_tx: Sender<CalculationInput>,
@@ -317,20 +342,15 @@ fn spawn_history_request(
         format!("Solicitando history OHLCV (limit={history_limit})"),
     );
     tokio::spawn(async move {
-        let limit = history_limit.to_string();
-        let response = client
-            .get(history_url)
-            .query(&[
-                ("source", key.source.as_str()),
-                ("symbol", key.symbol.as_str()),
-                ("timeframe", key.timeframe.as_str()),
-                ("limit", limit.as_str()),
-            ])
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status);
+        let mut response =
+            send_history_request(&client, &history_url, &key, history_limit, false).await;
+        if history_needs_market_fallback(&response) {
+            logger.warning(Some(feed_label(&key)), market_fallback_message(&key));
+            response =
+                send_history_request(&client, &market_history_url, &key, history_limit, true).await;
+        }
         let history = match response {
-            Ok(response) => match response.bytes().await {
+            Ok(response) if response.status().is_success() => match response.bytes().await {
                 Ok(bytes) => {
                     logger.info(
                         Some(feed_label(&key)),
@@ -344,6 +364,16 @@ fn spawn_history_request(
                     Err(message)
                 }
             },
+            Ok(response) => {
+                let status = response.status();
+                let body = response.text().await.unwrap_or_default();
+                let message = format!(
+                    "No se pudo solicitar el histórico OHLCV: HTTP {status}{}",
+                    body_excerpt(&body)
+                );
+                logger.error(Some(feed_label(&key)), message.clone());
+                Err(message)
+            }
             Err(error) => {
                 let message = format!("No se pudo solicitar el histórico OHLCV: {error}");
                 logger.error(Some(feed_label(&key)), message.clone());
@@ -352,6 +382,48 @@ fn spawn_history_request(
         };
         let _ = calculation_tx.send(CalculationInput::History(history));
     })
+}
+
+async fn send_history_request(
+    client: &reqwest::Client,
+    url: &str,
+    key: &FeedKey,
+    history_limit: u64,
+    market_fallback: bool,
+) -> reqwest::Result<reqwest::Response> {
+    let query = if market_fallback {
+        market_history_query_params(key, history_limit)
+    } else {
+        history_query_params(key, history_limit)
+    };
+    client.get(url).query(&query).send().await
+}
+
+fn history_query_params(key: &FeedKey, history_limit: u64) -> Vec<(String, String)> {
+    history_query_params_with_market_target(key, history_limit, false)
+}
+
+fn market_history_query_params(key: &FeedKey, history_limit: u64) -> Vec<(String, String)> {
+    history_query_params_with_market_target(key, history_limit, true)
+}
+
+fn history_query_params_with_market_target(
+    key: &FeedKey,
+    history_limit: u64,
+    market_fallback: bool,
+) -> Vec<(String, String)> {
+    let mut query = vec![
+        ("source".to_owned(), key.source.clone()),
+        ("symbol".to_owned(), key.symbol.clone()),
+        ("timeframe".to_owned(), key.timeframe.clone()),
+        ("limit".to_owned(), history_limit.to_string()),
+    ];
+    query.extend(if market_fallback {
+        coingecko_pool_query(key)
+    } else {
+        feed_coingecko_pool_query(key)
+    });
+    query
 }
 
 async fn register_history_task(tasks: &Arc<Mutex<Vec<JoinHandle<()>>>>, task: JoinHandle<()>) {
@@ -387,9 +459,20 @@ async fn run_feed_session(context: FeedTaskContext) {
     loop {
         send_status(&calculation_tx, &logger, &key, FeedStatus::Connecting);
         let websocket_url = feed_websocket_url(&endpoints.websocket_url, &key);
-        let connection = tokio::select! {
+        let market_websocket_url = market_websocket_url(&endpoints.market_websocket_url, &key);
+        let primary_connection = tokio::select! {
             _ = &mut cancel => return,
             connection = connect_async(&websocket_url) => connection,
+        };
+        let connection = match primary_connection {
+            Err(error) if websocket_needs_market_fallback(&error) => {
+                logger.warning(Some(feed_label(&key)), market_fallback_message(&key));
+                tokio::select! {
+                    _ = &mut cancel => return,
+                    connection = connect_async(&market_websocket_url) => connection,
+                }
+            }
+            connection => connection,
         };
         let (mut socket, _) = match connection {
             Ok(connection) => connection,
@@ -398,7 +481,7 @@ async fn run_feed_session(context: FeedTaskContext) {
                     &calculation_tx,
                     &logger,
                     &key,
-                    FeedStatus::Error(format!("WebSocket: {error}")),
+                    FeedStatus::Error(format!("WebSocket: {}", websocket_error_detail(&error))),
                 );
                 if wait_or_cancel(&mut cancel, RECONNECT_DELAY).await {
                     return;
@@ -412,6 +495,7 @@ async fn run_feed_session(context: FeedTaskContext) {
             let task = spawn_history_request(
                 client.clone(),
                 endpoints.history_url.clone(),
+                endpoints.market_history_url.clone(),
                 key.clone(),
                 history_limit.load(Ordering::Relaxed),
                 calculation_tx.clone(),
@@ -492,13 +576,110 @@ async fn run_feed_session(context: FeedTaskContext) {
 }
 
 fn feed_websocket_url(base_url: &str, key: &FeedKey) -> String {
+    websocket_url(base_url, key, false)
+}
+
+fn market_websocket_url(base_url: &str, key: &FeedKey) -> String {
+    websocket_url(base_url, key, true)
+}
+
+fn websocket_url(base_url: &str, key: &FeedKey, market_fallback: bool) -> String {
     let separator = if base_url.contains('?') { '&' } else { '?' };
-    format!(
-        "{base_url}{separator}symbol={}&timeframe={}&source={}",
-        query_encode(&key.symbol),
-        query_encode(&key.timeframe),
-        query_encode(&key.source),
-    )
+    let mut query = vec![
+        ("symbol".to_owned(), key.symbol.clone()),
+        ("timeframe".to_owned(), key.timeframe.clone()),
+        ("source".to_owned(), key.source.clone()),
+    ];
+    query.extend(if market_fallback {
+        coingecko_pool_query(key)
+    } else {
+        feed_coingecko_pool_query(key)
+    });
+    let query = query
+        .into_iter()
+        .map(|(name, value)| format!("{}={}", query_encode(&name), query_encode(&value)))
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{base_url}{separator}{query}")
+}
+
+fn coingecko_pool_query(key: &FeedKey) -> Vec<(String, String)> {
+    if key.source != "coingecko" {
+        return Vec::new();
+    }
+    let mut query = Vec::new();
+    if let (Some(network), Some(pool_address)) = (&key.network, &key.pool_address) {
+        query.push(("network".to_owned(), network.clone()));
+        query.push(("pool_address".to_owned(), pool_address.clone()));
+    }
+    if let Some(provider_id) = &key.provider_id {
+        query.push(("provider_id".to_owned(), provider_id.clone()));
+    }
+    query
+}
+
+fn feed_coingecko_pool_query(key: &FeedKey) -> Vec<(String, String)> {
+    if key.network.is_some() && key.pool_address.is_some() {
+        coingecko_pool_query(key)
+    } else {
+        Vec::new()
+    }
+}
+
+fn market_fallback_message(key: &FeedKey) -> String {
+    match (&key.network, &key.pool_address) {
+        (Some(network), Some(pool_address)) if key.source == "coingecko" => format!(
+            "bin/feed no está disponible para este source-symbol; solicitando datos a bin/market con el pool {network}:{pool_address} de /symbols"
+        ),
+        _ if key.source == "coingecko" && key.provider_id.is_some() => format!(
+            "bin/feed no está disponible para este source-symbol; solicitando datos a bin/market con provider_id {} de /symbols",
+            key.provider_id.as_deref().unwrap_or_default()
+        ),
+        _ => "bin/feed no está disponible para este source-symbol; solicitando datos a bin/market"
+            .to_owned(),
+    }
+}
+
+fn body_excerpt(body: &str) -> String {
+    let body = body.trim();
+    if body.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", body.chars().take(400).collect::<String>())
+    }
+}
+
+fn websocket_error_detail(error: &tokio_tungstenite::tungstenite::Error) -> String {
+    if let tokio_tungstenite::tungstenite::Error::Http(response) = error {
+        let body = response
+            .body()
+            .as_ref()
+            .map(|body| String::from_utf8_lossy(body))
+            .unwrap_or_default();
+        return format!("HTTP error: {}{}", response.status(), body_excerpt(&body));
+    }
+    error.to_string()
+}
+
+fn websocket_needs_market_fallback(error: &tokio_tungstenite::tungstenite::Error) -> bool {
+    match error {
+        tokio_tungstenite::tungstenite::Error::Http(response) => {
+            matches!(response.status().as_u16(), 404 | 502 | 503)
+        }
+        tokio_tungstenite::tungstenite::Error::Io(_) => true,
+        _ => false,
+    }
+}
+
+fn history_needs_market_fallback(response: &reqwest::Result<reqwest::Response>) -> bool {
+    match response {
+        Ok(response) => should_fallback_status(response.status()),
+        Err(error) => error.is_connect() || error.is_timeout(),
+    }
+}
+
+fn should_fallback_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 404 | 502 | 503)
 }
 
 fn query_encode(value: &str) -> String {
@@ -552,13 +733,21 @@ async fn wait_or_cancel(cancel: &mut oneshot::Receiver<()>, duration: Duration) 
 
 #[cfg(test)]
 mod tests {
-    use super::{FeedKey, WsEnvelope, feed_websocket_url, live_event_matches};
+    use super::{
+        Endpoints, FeedKey, WsEnvelope, body_excerpt, coingecko_pool_query, feed_websocket_url,
+        history_query_params, live_event_matches, market_fallback_message,
+        market_history_query_params, market_websocket_url, should_fallback_status,
+    };
+    use crate::config::UiConfig;
 
     fn test_key() -> FeedKey {
         FeedKey {
             source: "binance".to_owned(),
             symbol: "BTCUSDT".to_owned(),
             timeframe: "1m".to_owned(),
+            provider_id: None,
+            network: None,
+            pool_address: None,
         }
     }
 
@@ -584,5 +773,122 @@ mod tests {
         let mut key = test_key();
         key.symbol = "BTC/USDT".to_owned();
         assert!(feed_websocket_url("ws://localhost/ws", &key).contains("symbol=BTC%2FUSDT"));
+    }
+
+    #[test]
+    fn includes_symbol_catalog_pool_metadata_in_feed_and_market_requests() {
+        let key = FeedKey {
+            source: "coingecko".to_owned(),
+            symbol: "WETHUSDC".to_owned(),
+            timeframe: "1m".to_owned(),
+            provider_id: Some("wrapped-ether".to_owned()),
+            network: Some("eth".to_owned()),
+            pool_address: Some("0x1234".to_owned()),
+        };
+
+        assert_eq!(
+            history_query_params(&test_key(), 250),
+            vec![
+                ("source".to_owned(), "binance".to_owned()),
+                ("symbol".to_owned(), "BTCUSDT".to_owned()),
+                ("timeframe".to_owned(), "1m".to_owned()),
+                ("limit".to_owned(), "250".to_owned()),
+            ]
+        );
+        assert_eq!(
+            coingecko_pool_query(&key),
+            vec![
+                ("network".to_owned(), "eth".to_owned()),
+                ("pool_address".to_owned(), "0x1234".to_owned()),
+                ("provider_id".to_owned(), "wrapped-ether".to_owned()),
+            ]
+        );
+        let history_query = history_query_params(&key, 250);
+        assert!(history_query.contains(&("network".to_owned(), "eth".to_owned())));
+        assert!(history_query.contains(&("pool_address".to_owned(), "0x1234".to_owned())));
+        assert!(
+            feed_websocket_url("ws://localhost/live/feed/ws", &key)
+                .contains("network=eth&pool_address=0x1234&provider_id=wrapped-ether")
+        );
+        assert!(
+            market_websocket_url("ws://localhost/live/market/ws", &key)
+                .contains("network=eth&pool_address=0x1234&provider_id=wrapped-ether")
+        );
+        assert!(market_fallback_message(&key).contains("pool eth:0x1234 de /symbols"));
+    }
+
+    #[test]
+    fn sends_coingecko_provider_id_even_when_no_onchain_pool_exists() {
+        let mut key = test_key();
+        key.provider_id = Some("figure-heloc".to_owned());
+        key.network = Some("eth".to_owned());
+        key.pool_address = Some("0x1234".to_owned());
+        assert!(coingecko_pool_query(&key).is_empty());
+
+        key.source = "coingecko".to_owned();
+        key.symbol = "FIGR_HELOC".to_owned();
+        key.pool_address = None;
+        assert_eq!(
+            coingecko_pool_query(&key),
+            vec![("provider_id".to_owned(), "figure-heloc".to_owned())]
+        );
+        assert!(
+            market_websocket_url("ws://localhost/live/market/ws", &key).contains(
+                "symbol=FIGR_HELOC&timeframe=1m&source=coingecko&provider_id=figure-heloc"
+            )
+        );
+        assert!(
+            !feed_websocket_url("ws://localhost/live/feed/ws", &key)
+                .contains("provider_id=figure-heloc")
+        );
+        assert!(
+            market_history_query_params(&key, 50)
+                .contains(&("provider_id".to_owned(), "figure-heloc".to_owned()))
+        );
+        assert!(
+            !history_query_params(&key, 50)
+                .contains(&("provider_id".to_owned(), "figure-heloc".to_owned()))
+        );
+    }
+
+    #[test]
+    fn derives_market_fallback_endpoints_from_the_feed_base_url() {
+        let config = UiConfig {
+            feed_url: "https://api.example.test".to_owned(),
+            feed_websocket_url: None,
+            market_url: None,
+            market_websocket_url: None,
+            symbols_url: "https://api.example.test/symbols".to_owned(),
+            symbol: "BTCUSDT".to_owned(),
+        };
+        let endpoints = Endpoints::from_config(&config);
+        assert_eq!(
+            endpoints.market_history_url,
+            "https://api.example.test/live/market/klines"
+        );
+        assert_eq!(
+            endpoints.market_websocket_url,
+            "wss://api.example.test/live/market/ws"
+        );
+    }
+
+    #[test]
+    fn falls_back_only_for_missing_or_unavailable_feed_routes() {
+        assert!(should_fallback_status(reqwest::StatusCode::NOT_FOUND));
+        assert!(should_fallback_status(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE
+        ));
+        assert!(!should_fallback_status(reqwest::StatusCode::BAD_REQUEST));
+        assert!(!should_fallback_status(reqwest::StatusCode::OK));
+    }
+
+    #[test]
+    fn trims_and_limits_provider_error_details_in_logs() {
+        assert_eq!(body_excerpt("  "), "");
+        assert_eq!(
+            body_excerpt(r#"{"error":"missing pool"}"#),
+            r#": {"error":"missing pool"}"#
+        );
+        assert!(body_excerpt(&"x".repeat(500)).len() <= 402);
     }
 }

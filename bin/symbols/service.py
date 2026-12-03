@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -47,6 +48,8 @@ class SymbolRecord:
     symbol: str
     market_cap: float
     provider_id: str
+    network: str | None = None
+    pool_address: str | None = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +69,8 @@ class MarketDataClient(Protocol):
     def get_binance_exchange_info(self) -> object: ...
 
     def get_coingecko_markets_page(self, page: int, vs_currency: str) -> object: ...
+
+    def get_coingecko_pools(self, query: str) -> object: ...
 
 
 def load_dotenv() -> None:
@@ -340,6 +345,19 @@ class ApiClient:
             {api_key_header: self.api_key},
         )
 
+    def get_coingecko_pools(self, query: str) -> object:
+        params = urlencode(
+            {
+                "query": query,
+                "include": "base_token,quote_token",
+            }
+        )
+        api_key_header = COINGECKO_API_KEY_HEADERS[self.plan]
+        return self._get_json(
+            f"{COINGECKO_API_ROOTS[self.plan]}/onchain/search/pools?{params}",
+            {api_key_header: self.api_key},
+        )
+
 
 def finite_market_cap(coin: dict[str, object]) -> float | None:
     value = coin.get("market_cap")
@@ -351,6 +369,103 @@ def finite_market_cap(coin: dict[str, object]) -> float | None:
     ):
         return None
     return float(value)
+
+
+def finite_number(value: object) -> float:
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        parsed = float(value)  # CoinGecko Onchain returns numeric attributes as strings.
+    except (TypeError, ValueError):
+        return 0.0
+    return parsed if math.isfinite(parsed) and parsed > 0 else 0.0
+
+
+def pool_for_coin(response: object, provider_id: str) -> tuple[str, str] | None:
+    """Find the most liquid returned pool that belongs to this exact CoinGecko coin."""
+    if not isinstance(response, dict) or not isinstance(response.get("data"), list):
+        raise RuntimeError("respuesta inesperada de CoinGecko Onchain al buscar pools")
+
+    included = response.get("included")
+    tokens_by_id: dict[str, dict[str, object]] = {}
+    if isinstance(included, list):
+        for item in included:
+            if (
+                isinstance(item, dict)
+                and item.get("type") == "token"
+                and isinstance(item.get("id"), str)
+                and isinstance(item.get("attributes"), dict)
+            ):
+                tokens_by_id[item["id"]] = item["attributes"]
+
+    matching_token_ids = {
+        token_id
+        for token_id, token_attributes in tokens_by_id.items()
+        if token_attributes.get("coingecko_coin_id") == provider_id
+    }
+    if not matching_token_ids:
+        return None
+
+    candidates: list[tuple[float, float, str, str]] = []
+    for pool in response["data"]:
+        if not isinstance(pool, dict) or pool.get("type") != "pool":
+            continue
+        attributes = pool.get("attributes")
+        relationships = pool.get("relationships")
+        if not isinstance(attributes, dict) or not isinstance(relationships, dict):
+            continue
+
+        address = attributes.get("address")
+        pool_id = pool.get("id")
+        if not isinstance(address, str) or not address or not isinstance(pool_id, str):
+            continue
+
+        is_coin_in_pool = False
+        for side in ("base_token", "quote_token"):
+            relation = relationships.get(side)
+            relation_data = relation.get("data") if isinstance(relation, dict) else None
+            if (
+                isinstance(relation_data, dict)
+                and relation_data.get("id") in matching_token_ids
+            ):
+                is_coin_in_pool = True
+                break
+        if not is_coin_in_pool:
+            continue
+
+        network = None
+        network_relation = relationships.get("network")
+        network_data = (
+            network_relation.get("data")
+            if isinstance(network_relation, dict)
+            else None
+        )
+        if isinstance(network_data, dict) and isinstance(network_data.get("id"), str):
+            network = network_data["id"]
+        if not network:
+            # Pool resource IDs use "<network>_<pool address>"; retain network IDs
+            # that themselves contain underscores by removing the known address suffix.
+            suffix = f"_{address}"
+            if pool_id.casefold().endswith(suffix.casefold()):
+                network = pool_id[: -len(suffix)]
+        if not network:
+            continue
+
+        volume = attributes.get("volume_usd")
+        volume_24h = volume.get("h24") if isinstance(volume, dict) else None
+        candidates.append(
+            (
+                finite_number(attributes.get("reserve_in_usd")),
+                finite_number(volume_24h),
+                network,
+                address,
+            )
+        )
+
+    if not candidates:
+        return None
+    _, _, network, address = max(candidates, key=lambda row: (row[0], row[1]))
+    return network, address
 
 
 def get_binance_contracts_by_base(
@@ -397,7 +512,7 @@ def collect_ranked_symbols(
     vs_currency: str,
     client: MarketDataClient,
 ) -> dict[str, list[SymbolRecord]]:
-    """Recorre CoinGecko por capitalización y adapta el ranking a cada fuente."""
+    """Rank symbols using exact identifiers accepted by each source adapter."""
     results: dict[str, list[SymbolRecord]] = {source: [] for source in sources}
     seen_coin_ids: set[str] = set()
     matched_bases: set[str] = set()
@@ -500,6 +615,26 @@ def collect_ranked_symbols(
                 top_n,
                 len(records),
             )
+
+    if "coingecko" in results:
+        pool_responses: dict[str, object] = {}
+        enriched_records: list[SymbolRecord] = []
+        for record in results["coingecko"]:
+            query = record.symbol.lower()
+            if query not in pool_responses:
+                pool_responses[query] = client.get_coingecko_pools(query)
+            pool = pool_for_coin(pool_responses[query], record.provider_id)
+            enriched_records.append(
+                SymbolRecord(
+                    rank=record.rank,
+                    symbol=record.symbol,
+                    market_cap=record.market_cap,
+                    provider_id=record.provider_id,
+                    network=pool[0] if pool else None,
+                    pool_address=pool[1] if pool else None,
+                )
+            )
+        results["coingecko"] = enriched_records
     return results
 
 
@@ -509,7 +644,7 @@ class SymbolStore:
     def __init__(self, database_path: Path) -> None:
         self.database_path = database_path
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.database_path, timeout=30) as connection:
+        with closing(sqlite3.connect(self.database_path, timeout=30)) as connection, connection:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.execute(
                 """
@@ -519,11 +654,20 @@ class SymbolStore:
                     symbol TEXT NOT NULL,
                     market_cap REAL NOT NULL,
                     provider_id TEXT NOT NULL,
+                    network TEXT,
+                    pool_address TEXT,
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (source, rank)
                 )
                 """
             )
+            symbol_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(symbols)")
+            }
+            if "network" not in symbol_columns:
+                connection.execute("ALTER TABLE symbols ADD COLUMN network TEXT")
+            if "pool_address" not in symbol_columns:
+                connection.execute("ALTER TABLE symbols ADD COLUMN pool_address TEXT")
             connection.execute(
                 """
                 CREATE INDEX IF NOT EXISTS symbols_source_symbol
@@ -559,17 +703,22 @@ class SymbolStore:
                 record.symbol,
                 record.market_cap,
                 record.provider_id,
+                record.network,
+                record.pool_address,
                 updated_at,
             )
             for record in records
         ]
-        with sqlite3.connect(self.database_path, timeout=30) as connection:
+        with closing(sqlite3.connect(self.database_path, timeout=30)) as connection, connection:
             connection.execute("DELETE FROM symbols WHERE source = ?", (source,))
             connection.executemany(
                 """
                 INSERT INTO symbols
-                    (source, rank, symbol, market_cap, provider_id, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                    (
+                        source, rank, symbol, market_cap, provider_id,
+                        network, pool_address, updated_at
+                    )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
             )
@@ -586,18 +735,26 @@ class SymbolStore:
                 (source, requested_top_n, len(records), updated_at),
             )
 
+    def _source_symbols_from_rows(self, rows: list[tuple[str]]) -> list[str]:
+        return [row[0] for row in rows]
+
     def get_symbols(self, source: str) -> list[str]:
-        with sqlite3.connect(self.database_path, timeout=30) as connection:
+        with closing(sqlite3.connect(self.database_path, timeout=30)) as connection, connection:
             rows = connection.execute(
                 "SELECT symbol FROM symbols WHERE source = ? ORDER BY rank",
                 (source,),
             ).fetchall()
-        return [row[0] for row in rows]
+        return self._source_symbols_from_rows(rows)
 
     def get_snapshot(self, source: str) -> dict[str, object]:
-        with sqlite3.connect(self.database_path, timeout=30) as connection:
-            symbols = connection.execute(
-                "SELECT symbol FROM symbols WHERE source = ? ORDER BY rank",
+        with closing(sqlite3.connect(self.database_path, timeout=30)) as connection, connection:
+            rows = connection.execute(
+                """
+                SELECT rank, symbol, market_cap, provider_id, network, pool_address
+                FROM symbols
+                WHERE source = ?
+                ORDER BY rank
+                """,
                 (source,),
             ).fetchall()
             update = connection.execute(
@@ -608,10 +765,22 @@ class SymbolStore:
                 """,
                 (source,),
             ).fetchone()
+        symbols = [row[1] for row in rows]
         return {
             "source": source,
             "count": len(symbols),
-            "symbols": [row[0] for row in symbols],
+            "symbols": symbols,
+            "records": [
+                {
+                    "rank": row[0],
+                    "symbol": row[1],
+                    "market_cap": row[2],
+                    "provider_id": row[3],
+                    "network": row[4],
+                    "pool_address": row[5],
+                }
+                for row in rows
+            ],
             "requested_top_n": update[0] if update else None,
             "updated_at": update[1] if update else None,
         }
@@ -726,7 +895,12 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(symbols))
         return 0
 
-    return run_service(create_settings(args), once=args.once)
+    try:
+        settings = create_settings(args)
+    except ValueError as error:
+        logger.error("Configuración de symbols no válida: %s", error)
+        return 2
+    return run_service(settings, once=args.once)
 
 
 if __name__ == "__main__":

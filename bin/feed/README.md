@@ -21,6 +21,9 @@ Timeframes: `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `8h`,
 `12h`, `1d`, `3d`, `1w` y `1M`. El historial devuelve velas en orden
 cronológico ascendente. Los agregados solo se marcan cerrados si tienen todas
 las velas fuente cerradas.
+Para CoinGecko, la UI envía también `provider_id`, `network` y `pool_address`
+desde `/symbols`; este feed solo sirve el pool que coincide con su configuración.
+Si no coincide, responde 404 para que la UI pruebe el fallback de Market.
 
 El WebSocket del feed envía un mensaje `snapshot` al conectar y luego mensajes
 `candle` al recibir actualizaciones de la fuente. Binance usa su stream WebSocket;

@@ -6,6 +6,12 @@
 !bin/feed/Dockerfile
 !bin/feed/src/
 !bin/feed/src/**
+!bin/market/
+!bin/market/Cargo.toml
+!bin/market/Cargo.lock
+!bin/market/Dockerfile
+!bin/market/src/
+!bin/market/src/**
 !bin/symbols/
 !bin/symbols/Dockerfile
 !bin/symbols/service.py

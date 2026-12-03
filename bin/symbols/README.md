@@ -6,8 +6,12 @@ en SQLite. No requiere dependencias externas; usa la biblioteca estándar.
 ## Fuentes y ranking
 
 - **`coingecko`**: consulta `/coins/markets` ordenado por `market_cap_desc` y
-  guarda el campo `symbol` tal como lo devuelve CoinGecko (por ejemplo,
-  `btc`). Requiere `COINGECKO_API_KEY`.
+  conserva los símbolos tal como los devuelve CoinGecko, incluida su
+  combinación original de mayúsculas y minúsculas. Para cada ticker busca pools
+  en CoinGecko Onchain, asocia el token por su `coingecko_coin_id` exacto y
+  conserva ranking, `provider_id`, red y dirección del pool en SQLite. Si
+  CoinGecko no encuentra un pool para una moneda, sus campos de pool quedan
+  vacíos. Requiere `COINGECKO_API_KEY`.
 - **`binance`**: Binance Futures USDⓈ-M no ofrece capitalización de mercado.
   Por eso, el servicio cruza el ranking de capitalización de CoinGecko con los
   contratos perpetuos activos de `/fapi/v1/exchangeInfo` y guarda el campo
@@ -23,7 +27,9 @@ monedas distintas se conservan como filas independientes.
 
 Las consultas a CoinGecko son secuenciales, con 250 monedas por página, una
 pausa configurable (2.1 segundos por defecto) y reintentos que respetan
-`Retry-After` en respuestas `429`/`418` y errores temporales.
+`Retry-After` en respuestas `429`/`418` y errores temporales. También se busca
+un pool Onchain por cada ticker CoinGecko distinto, usando la misma pausa; por
+eso la primera actualización puede tardar según el tamaño del catálogo.
 
 ## Configuración y ejecución
 
@@ -82,8 +88,11 @@ Endpoints:
 - `GET /health`: confirma que el servidor está activo.
 - `GET /readyz`: confirma que SQLite está disponible para consultas.
 
-Las respuestas de símbolos contienen `source`, `count`, `symbols`,
-`requested_top_n` y `updated_at`. Por ejemplo:
+Las respuestas de símbolos contienen `source`, `count`, `symbols`, `records`,
+`requested_top_n` y `updated_at`. `symbols` mantiene la lista de tickers para
+compatibilidad; `records` incluye para cada elemento su ranking,
+`market_cap`, `provider_id` y, para CoinGecko, `network` y `pool_address`.
+Por ejemplo:
 
 ```bash
 curl 'http://127.0.0.1:8790/symbols?source=binance'
@@ -132,7 +141,9 @@ recursos: configura allí una imagen publicada en un registry y aplica
 El archivo contiene dos tablas:
 
 - `symbols`: `source`, `rank`, `symbol`, `market_cap`, `provider_id` y
-  `updated_at`. El reemplazo se hace en una transacción por fuente; refrescar
-  Binance no borra CoinGecko ni viceversa.
+  `network`, `pool_address` y `updated_at`. El reemplazo se hace en una
+  transacción por fuente; refrescar Binance no borra CoinGecko ni viceversa.
+  Las columnas de pool son nullable y se agregan automáticamente a bases de
+  datos existentes.
 - `source_updates`: hora de última actualización, top solicitado y cantidad
   guardada para cada fuente.

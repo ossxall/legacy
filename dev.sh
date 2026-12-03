@@ -40,19 +40,47 @@ for deployment in feed-binance-btcusdt feed-binance-adausdt feed-twelvedata-euru
   fi
 done
 
+MARKET_IMAGE="microstructure/market:dev"
+MARKET_SOURCE_HASH="$("$ROOT_DIR/infra/k8s/dev/market-source-hash.sh")"
+NEEDS_MARKET_BUILD=0
+
+if ! minikube image ls | grep -Fxq "docker.io/$MARKET_IMAGE"; then
+  NEEDS_MARKET_BUILD=1
+fi
+
+if ! kubectl get deployment market -n default \
+  -o "jsonpath={.spec.template.metadata.annotations.market\\.dev/source-hash}" 2>/dev/null \
+  | grep -Fxq "$MARKET_SOURCE_HASH"; then
+  NEEDS_MARKET_BUILD=1
+fi
+
 if [[ "$NEEDS_BUILD" == 1 ]]; then
   "$ROOT_DIR/infra/k8s/dev/build-image.sh"
 else
   echo "La imagen ya corresponde al código actual; se reutiliza."
 fi
 
+if [[ "$NEEDS_MARKET_BUILD" == 1 ]]; then
+  "$ROOT_DIR/infra/k8s/dev/build-market-image.sh"
+else
+  echo "La imagen de market ya corresponde al código actual; se reutiliza."
+fi
+
 "$ROOT_DIR/infra/k8s/dev/build-symbols-image.sh"
+if kubectl get deployment symbols -n default >/dev/null 2>&1; then
+  kubectl rollout restart deployment/symbols -n default
+  kubectl rollout status deployment/symbols -n default
+fi
 
 "$ROOT_DIR/infra/k8s/dev/watch-source.sh" "$SOURCE_HASH" &
 WATCH_PID=$!
+"$ROOT_DIR/infra/k8s/dev/watch-market-source.sh" "$MARKET_SOURCE_HASH" &
+MARKET_WATCH_PID=$!
 cleanup() {
   kill "$WATCH_PID" 2>/dev/null || true
   wait "$WATCH_PID" 2>/dev/null || true
+  kill "$MARKET_WATCH_PID" 2>/dev/null || true
+  wait "$MARKET_WATCH_PID" 2>/dev/null || true
 }
 trap cleanup EXIT
 

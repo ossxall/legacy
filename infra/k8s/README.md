@@ -7,9 +7,11 @@ común, sin desplegar workloads todavía.
 
 ## Traefik y URL común
 
-`dev/feed-routes.yaml` enruta las peticiones HTTP y WebSocket a cada feed
-según los parámetros `source` y `symbol`, conservando las rutas actuales de la
-API. La UI puede usar una única dirección base mediante `UI_FEED_URL`.
+`dev/feed-routes.yaml` enruta `/live/feed` a los Deployments dedicados según
+`source` y `symbol`, y `/live/market` al servicio de fallback de consulta directa.
+La UI puede usar una única dirección base mediante `UI_FEED_URL`: al recibir un
+404, 502 o 503 del feed, reintenta historial y WebSocket con el prefijo
+`/live/market`.
 
 K3s incluye Traefik por defecto. Para Minikube, instala Traefik desde la raíz
 del repositorio:
@@ -55,14 +57,17 @@ ejemplo `http://<IP-EXTERNA>`:
 UI_FEED_URL=http://<IP-EXTERNA> cargo run --manifest-path bin/ui/Cargo.toml
 ```
 
+En local, si `feed` y `market` se ejecutan en puertos separados, configura
+también `UI_MARKET_URL=http://127.0.0.1:8789`.
+
 Para producción, configura TLS y usa una URL `https://`. La ruta externa
 requiere que `source` y `symbol` coincidan con un feed desplegado. El
 `IngressRoute` se instala con el overlay `dev`; replica `dev/feed-routes.yaml`
 en el overlay de producción cuando este incluya sus Deployments y Services.
-Los Deployments `feed-binance-adausdt` y `feed-coingecko-wethusdc` están
+Los Deployments `feed-binance-adausdt` y `feed-twelvedata-eurusd` están
 configurados con `replicas: 0`; sus rutas responderán al escalarlos a al menos
-una réplica. CoinGecko requiere además configurar el pool y el Secret descritos
-más abajo.
+una réplica. El servicio `market` se mantiene activo para atender combinaciones
+sin Deployment dedicado.
 
 ## Desarrollo
 
@@ -72,11 +77,11 @@ Con Minikube activo, arranca Skaffold desde la raíz del repositorio:
 ./dev.sh
 ```
 
-`dev.sh` construye la imagen con el Docker local, la carga en Minikube y ejecuta
-Skaffold para desplegar y seguir los recursos. Un watcher reconstruye la imagen
-y actualiza los Pods si cambia el código de `bin/feed`; los Services permanecen
-activos al cerrar el script. No hace `docker login` ni publica imágenes en un
-registry; las imágenes base públicas se descargan sin autenticación.
+`dev.sh` construye las imágenes de `feed`, `market` y `symbols` con el Docker
+local, las carga en Minikube y ejecuta Skaffold para desplegar y seguir los
+recursos. Watchers reconstruyen y actualizan los Pods si cambia el código;
+los Services permanecen activos al cerrar el script. No hace `docker login` ni
+publica imágenes en un registry.
 
 El overlay crea:
 
@@ -85,7 +90,7 @@ El overlay crea:
 | `feed-binance-btcusdt` | `binance` | `BTCUSDT` | `feed-binance-btcusdt:8788` |
 | `feed-binance-adausdt` | `binance` | `ADAUSDT` | `feed-binance-adausdt:8788` |
 | `feed-twelvedata-eurusd` | `twelvedata` | `EUR/USD` | `feed-twelvedata-eurusd:8788` |
-| `feed-coingecko-wethusdc` | `coingecko` | `WETHUSDC` | `feed-coingecko-wethusdc:8788` |
+| `market` | Dinámico (APIs directas) | Dinámico | `market:8789` |
 
 El Deployment Twelve Data requiere el Secret `feed-twelvedata-credentials`,
 con la clave `FEED_TWELVEDATA_API_KEY`. Créalo antes de iniciar Skaffold,
@@ -96,23 +101,27 @@ kubectl create secret generic feed-twelvedata-credentials -n default \
   --from-literal=FEED_TWELVEDATA_API_KEY="$FEED_TWELVEDATA_API_KEY"
 ```
 
-El Deployment CoinGecko requiere el Secret `feed-coingecko-credentials` con
-`FEED_COINGECKO_API_KEY`. Define también la dirección del pool Ethereum en
-`infra/k8s/dev/feed-coingecko-wethusdc.yaml`, reemplazando
-`REPLACE_WITH_ETH_POOL_ADDRESS`. Se deja con `replicas: 0` hasta completar esa
-configuración. Después, crea el Secret y escala el Deployment:
+Para usar CoinGecko desde `market`, configura la API key. La UI recupera el
+`provider_id`, `network` y `pool_address` del catálogo `/symbols` y los envía
+con cada solicitud a `feed` y `market`. Feed solo responde si el pool coincide
+con su configuración; Market usa el pool recibido directamente. El mapa manual
+es opcional y queda como fallback para clientes que no envían esos datos:
 
 ```bash
 kubectl create secret generic feed-coingecko-credentials -n default \
   --from-literal=FEED_COINGECKO_API_KEY="$FEED_COINGECKO_API_KEY"
-kubectl scale deployment/feed-coingecko-wethusdc -n default --replicas=1
+kubectl create secret generic market-coingecko-pools -n default \
+  --from-literal=MARKET_COINGECKO_POOLS='{"WETHUSDC":{"network":"eth","pool_address":"0x...","provider_id":"ethereum"}}' \
+  --dry-run=client -o yaml | kubectl apply -f -
 ```
 
+El catálogo `/symbols` persiste el ranking de CoinGecko junto con la información
+de pool disponible en CoinGecko Onchain.
+
 Cada Service es `ClusterIP` y se puede consumir dentro del clúster por DNS,
-por ejemplo `http://feed-binance-btcusdt.default:8788`. Cada Pod guarda su
-SQLite en un `emptyDir` independiente; el contenido se pierde al recrear el
-Pod y se vuelve a poblar desde `FEED_START_DATE`. Usa un PVC por instancia si
-necesitas persistencia.
+por ejemplo `http://feed-binance-btcusdt.default:8788` o
+`http://market.default:8789`. `market` consulta las APIs por petición y no
+mantiene almacenamiento local.
 
 Para comprobar los recursos:
 

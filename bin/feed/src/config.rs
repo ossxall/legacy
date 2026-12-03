@@ -170,7 +170,9 @@ impl Config {
             ensure!(
                 !network.is_empty()
                     && network.bytes().all(|byte| {
-                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                        byte.is_ascii_lowercase()
+                            || byte.is_ascii_digit()
+                            || matches!(byte, b'-' | b'_')
                     }),
                 "FEED_COINGECKO_NETWORK must be a CoinGecko network ID"
             );
