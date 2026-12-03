@@ -270,7 +270,7 @@ async fn history_handler(
             chrono::Utc::now().timestamp_millis(),
         )
         .await
-        .map_err(ApiError::unavailable)?;
+        .map_err(market_source_error)?;
 
         Ok::<_, ApiError>(Json(json!({
             "symbol": symbol,
@@ -366,6 +366,15 @@ fn source_configuration_error(error: anyhow::Error) -> ApiError {
     }
 }
 
+fn market_source_error(error: anyhow::Error) -> ApiError {
+    let message = error.to_string();
+    if message.contains("not supported for CoinGecko symbol") {
+        ApiError::bad_request(message)
+    } else {
+        source_configuration_error(anyhow::anyhow!(message))
+    }
+}
+
 async fn load_history(
     source: &dyn CandleSource,
     symbol: &str,
@@ -388,7 +397,9 @@ async fn load_history(
         }
         return Ok(candles);
     }
-    let mut source_candles = source.fetch_candles(symbol, first_bucket, now_ms).await?;
+    let mut source_candles = source
+        .fetch_candles(symbol, timeframe, first_bucket, now_ms)
+        .await?;
     source_candles.retain(|candle| candle.open_time >= first_bucket && candle.open_time <= now_ms);
     Ok(resample_history(source_candles, timeframe, limit, now_ms)?)
 }
@@ -455,7 +466,7 @@ async fn handle_websocket(
         }
     };
     let mut current_source_candles = match source
-        .fetch_candles(&symbol, current_bucket, now_ms)
+        .fetch_candles(&symbol, &timeframe, current_bucket, now_ms)
         .await
     {
         Ok(candles) => {
@@ -531,7 +542,7 @@ async fn handle_websocket(
         "market WebSocket initial snapshot sent"
     );
 
-    let mut updates = match source.subscribe(&symbol).await {
+    let mut updates = match source.subscribe(&symbol, &timeframe).await {
         Ok(updates) => {
             info!(
                 request_id,
@@ -1096,6 +1107,16 @@ mod tests {
         ));
         assert_eq!(error.status, StatusCode::NOT_FOUND);
         assert!(error.message.contains("ETH"));
+    }
+
+    #[test]
+    fn a_coingecko_symbol_timeframe_mismatch_is_a_bad_request() {
+        let error = market_source_error(anyhow::anyhow!(
+            "timeframe '1h' is not supported for CoinGecko symbol 'FIGR_HELOC'; this symbol supports only 4h because it has no Onchain pool"
+        ));
+        assert_eq!(error.status, StatusCode::BAD_REQUEST);
+        assert!(error.message.contains("FIGR_HELOC"));
+        assert!(error.message.contains("only 4h"));
     }
 
     #[test]

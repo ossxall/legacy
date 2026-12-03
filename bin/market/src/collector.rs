@@ -109,7 +109,7 @@ async fn fetch_and_store_range(
     end_ms: i64,
 ) -> Result<u64> {
     let mut candles = source
-        .fetch_candles(&config.symbol, start_ms, end_ms)
+        .fetch_candles(&config.symbol, "1m", start_ms, end_ms)
         .await?;
     candles.sort_by_key(|candle| candle.open_time);
     let mut saved = 0_u64;
@@ -150,7 +150,7 @@ pub async fn run_source_stream(
         }
 
         let mut stream = tokio::select! {
-            result = source.subscribe(&config.symbol) => match result {
+            result = source.subscribe(&config.symbol, "1m") => match result {
                 Ok(stream) => stream,
                 Err(error) => {
                     let mut current = status.write().await;

@@ -184,6 +184,7 @@ impl CandleSource for TwelveDataSource {
     fn fetch_candles<'a>(
         &'a self,
         symbol: &'a str,
+        _timeframe: &'a str,
         start_ms: i64,
         end_ms: i64,
     ) -> BoxFuture<'a, Result<Vec<Candle>>> {
@@ -193,6 +194,7 @@ impl CandleSource for TwelveDataSource {
     fn subscribe<'a>(
         &'a self,
         symbol: &'a str,
+        _timeframe: &'a str,
     ) -> BoxFuture<'a, Result<BoxStream<'a, Result<Candle>>>> {
         Box::pin(async move {
             let stream = stream::unfold(

@@ -1,6 +1,6 @@
 use crate::{
     config::{CoinGeckoApiPlan, CoinGeckoTarget, Config},
-    model::{Candle, SOURCE_INTERVAL_MS},
+    model::{Candle, SOURCE_INTERVAL_MS, validate_timeframe},
     normalization::{RawCandle, normalize_candle},
     sources::CandleSource,
 };
@@ -204,14 +204,42 @@ impl CoinGeckoSource {
         }
     }
 
+    fn validate_symbol_timeframe(&self, symbol: &str, timeframe: &str) -> Result<()> {
+        validate_timeframe(timeframe).map_err(anyhow::Error::msg)?;
+        if matches!(&self.mode, CoinGeckoMode::Coin { .. }) && timeframe != "4h" {
+            bail!(
+                "timeframe '{timeframe}' is not supported for CoinGecko symbol '{symbol}'; this symbol supports only 4h because it has no Onchain pool"
+            );
+        }
+        Ok(())
+    }
+
     async fn fetch_range(
         &self,
+        symbol: &str,
+        timeframe: &str,
         start_ms: i64,
         end_ms: i64,
         page_limit: usize,
         storage_source: &str,
     ) -> Result<Vec<Candle>> {
+        self.validate_symbol_timeframe(symbol, timeframe)?;
         match &self.mode {
+            CoinGeckoMode::Onchain {
+                minute_endpoint,
+                hourly_endpoint,
+            } if timeframe == "4h" => {
+                self.fetch_range_with_interval(
+                    hourly_endpoint,
+                    4,
+                    4 * 60 * 60 * 1_000,
+                    start_ms,
+                    end_ms,
+                    page_limit,
+                    storage_source,
+                )
+                .await
+            }
             CoinGeckoMode::Onchain {
                 minute_endpoint, ..
             } => {
@@ -227,7 +255,7 @@ impl CoinGeckoSource {
                 .await
             }
             CoinGeckoMode::Coin { .. } => {
-                self.fetch_coin_ohlc(1, 30 * 60 * 1_000, start_ms, end_ms, storage_source)
+                self.fetch_coin_ohlc(30, 4 * 60 * 60 * 1_000, start_ms, end_ms, storage_source)
                     .await
             }
         }
@@ -389,72 +417,66 @@ impl CoinGeckoSource {
 impl CandleSource for CoinGeckoSource {
     fn fetch_native_timeframe_candles<'a>(
         &'a self,
-        _symbol: &'a str,
+        symbol: &'a str,
         timeframe: &'a str,
         start_ms: i64,
         end_ms: i64,
     ) -> Option<BoxFuture<'a, Result<Vec<Candle>>>> {
         match (&self.mode, timeframe) {
-            (
-                CoinGeckoMode::Onchain {
-                    hourly_endpoint, ..
-                },
-                "4h",
-            ) => Some(Box::pin(async move {
-                self.fetch_range_with_interval(
-                    hourly_endpoint,
-                    4,
-                    4 * 60 * 60 * 1_000,
-                    start_ms,
-                    end_ms,
-                    REST_PAGE_LIMIT,
-                    "rest",
-                )
-                .await
-            })),
-            (CoinGeckoMode::Coin { .. }, "4h") => Some(Box::pin(async move {
-                self.fetch_coin_ohlc(30, 4 * 60 * 60 * 1_000, start_ms, end_ms, "rest")
-                    .await
-            })),
-            (CoinGeckoMode::Coin { .. }, _) => Some(Box::pin(async {
-                bail!("CoinGecko coin OHLC currently supports the 4h timeframe")
-            })),
+            (CoinGeckoMode::Onchain { .. }, "4h") | (CoinGeckoMode::Coin { .. }, _) => {
+                Some(Box::pin(async move {
+                    self.fetch_range(symbol, timeframe, start_ms, end_ms, REST_PAGE_LIMIT, "rest")
+                        .await
+                }))
+            }
             _ => None,
         }
     }
 
     fn fetch_candles<'a>(
         &'a self,
-        _symbol: &'a str,
+        symbol: &'a str,
+        timeframe: &'a str,
         start_ms: i64,
         end_ms: i64,
     ) -> BoxFuture<'a, Result<Vec<Candle>>> {
         Box::pin(async move {
-            self.fetch_range(start_ms, end_ms, REST_PAGE_LIMIT, "rest")
+            self.fetch_range(symbol, timeframe, start_ms, end_ms, REST_PAGE_LIMIT, "rest")
                 .await
         })
     }
 
     fn subscribe<'a>(
         &'a self,
-        _symbol: &'a str,
+        symbol: &'a str,
+        timeframe: &'a str,
     ) -> BoxFuture<'a, Result<BoxStream<'a, Result<Candle>>>> {
         Box::pin(async move {
+            self.validate_symbol_timeframe(symbol, timeframe)?;
             let stream = stream::unfold(
                 (
                     self,
+                    symbol.to_owned(),
+                    timeframe.to_owned(),
                     false,
                     None::<(i64, bool)>,
                     Vec::<Candle>::new().into_iter(),
                 ),
-                |(source, should_wait, last_emitted, mut pending)| async move {
+                |(source, symbol, timeframe, should_wait, last_emitted, mut pending)| async move {
                     let mut should_wait = should_wait;
                     loop {
                         if let Some(candle) = pending.next() {
                             let last_emitted = Some((candle.open_time, candle.is_closed));
                             return Some((
                                 Ok(candle),
-                                (source, should_wait, last_emitted, pending),
+                                (
+                                    source,
+                                    symbol,
+                                    timeframe,
+                                    should_wait,
+                                    last_emitted,
+                                    pending,
+                                ),
                             ));
                         }
 
@@ -464,9 +486,21 @@ impl CandleSource for CoinGeckoSource {
                         should_wait = true;
 
                         let end_ms = Utc::now().timestamp_millis();
-                        let start_ms = end_ms.saturating_sub(LIVE_POLL_LOOKBACK_MS);
+                        let lookback_ms = if timeframe == "4h" {
+                            8 * 60 * 60 * 1_000
+                        } else {
+                            LIVE_POLL_LOOKBACK_MS
+                        };
+                        let start_ms = end_ms.saturating_sub(lookback_ms);
                         match source
-                            .fetch_range(start_ms, end_ms, LIVE_POLL_PAGE_LIMIT, "polling")
+                            .fetch_range(
+                                &symbol,
+                                &timeframe,
+                                start_ms,
+                                end_ms,
+                                LIVE_POLL_PAGE_LIMIT,
+                                "polling",
+                            )
                             .await
                         {
                             Ok(candles) => {
@@ -486,7 +520,14 @@ impl CandleSource for CoinGeckoSource {
                             Err(error) => {
                                 return Some((
                                     Err(error),
-                                    (source, should_wait, last_emitted, pending),
+                                    (
+                                        source,
+                                        symbol,
+                                        timeframe,
+                                        should_wait,
+                                        last_emitted,
+                                        pending,
+                                    ),
                                 ));
                             }
                         }
@@ -698,6 +739,8 @@ mod tests {
             }),
         };
         let source = CoinGeckoSource::new(&config, "wethusdc").unwrap();
+        assert!(source.validate_symbol_timeframe("WETHUSDC", "1m").is_ok());
+        assert!(source.validate_symbol_timeframe("WETHUSDC", "1M").is_ok());
         let CoinGeckoMode::Onchain {
             minute_endpoint, ..
         } = &source.mode
@@ -742,6 +785,17 @@ mod tests {
             Some(&CoinGeckoTarget::CoinId("figure-heloc".to_string())),
         )
         .unwrap();
+        assert!(
+            market_source
+                .validate_symbol_timeframe("FIGR_HELOC", "4h")
+                .is_ok()
+        );
+        let timeframe_error = market_source
+            .validate_symbol_timeframe("FIGR_HELOC", "1h")
+            .unwrap_err()
+            .to_string();
+        assert!(timeframe_error.contains("FIGR_HELOC"));
+        assert!(timeframe_error.contains("only 4h"));
         let CoinGeckoMode::Coin { ohlc_endpoint } = &market_source.mode else {
             panic!("expected a CoinGecko market-data source");
         };

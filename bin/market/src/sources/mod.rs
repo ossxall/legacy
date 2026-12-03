@@ -25,21 +25,24 @@ pub trait CandleSource: Send + Sync {
         None
     }
 
-    /// Fetch all normalized 1m candles in the inclusive time range, ordered by
-    /// open time. Provider pagination and wire-format parsing stay in the
-    /// adapter.
+    /// Fetch normalized candles for the requested timeframe in the inclusive
+    /// time range, ordered by open time. Sources may return finer candles for
+    /// server-side resampling or provider-native candles for that timeframe.
     fn fetch_candles<'a>(
         &'a self,
         symbol: &'a str,
+        timeframe: &'a str,
         start_ms: i64,
         end_ms: i64,
     ) -> BoxFuture<'a, Result<Vec<Candle>>>;
 
-    /// Subscribe to live 1m updates. Sources without a native stream may poll;
-    /// each emitted bar must use the shared normalized `Candle` representation.
+    /// Subscribe to updates for the requested timeframe. Sources without a
+    /// native stream may poll and emit finer candles for server-side
+    /// resampling; each bar uses the shared normalized `Candle` representation.
     fn subscribe<'a>(
         &'a self,
         symbol: &'a str,
+        timeframe: &'a str,
     ) -> BoxFuture<'a, Result<BoxStream<'a, Result<Candle>>>>;
 }
 

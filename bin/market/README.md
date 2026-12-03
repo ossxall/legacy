@@ -26,9 +26,11 @@ Fuentes admitidas: Binance USDⓈ-M Futures (`binance`), Twelve Data
 (`twelvedata`) y CoinGecko (`coingecko`). CoinGecko requiere una API key. Si
 `/symbols` entrega `network` y `pool_address`, se usa CoinGecko Onchain; si no hay
 pool pero sí `provider_id`, se usa el OHLC de CoinGecko Markets por ID. El mapa
-de pools configurado sigue disponible para clientes antiguos. El endpoint de
-CoinGecko Markets ofrece velas nativas de 4h; los demás timeframes requieren un
-pool Onchain.
+de pools configurado sigue disponible para clientes antiguos. Los símbolos con
+pool Onchain aceptan todos los timeframes de la API. Los símbolos que solo tienen
+`provider_id` usan CoinGecko Markets, que solo ofrece velas de 4h; solicitar otro
+timeframe devuelve un error con el símbolo y el intervalo admitido. En WebSocket,
+el error se envía en un mensaje `{"type":"error","error":"..."}`.
 
 ## Configuración
 
