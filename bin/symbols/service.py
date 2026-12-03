@@ -50,6 +50,7 @@ class SymbolRecord:
     provider_id: str
     network: str | None = None
     pool_address: str | None = None
+    source_data: dict[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -470,12 +471,12 @@ def pool_for_coin(response: object, provider_id: str) -> tuple[str, str] | None:
 
 def get_binance_contracts_by_base(
     client: MarketDataClient,
-) -> dict[str, list[dict[str, str]]]:
+) -> dict[str, list[dict[str, object]]]:
     response = client.get_binance_exchange_info()
     if not isinstance(response, dict) or not isinstance(response.get("symbols"), list):
         raise RuntimeError("respuesta inesperada de Binance Futures USDⓈ-M")
 
-    contracts_by_base: dict[str, list[dict[str, str]]] = {}
+    contracts_by_base: dict[str, list[dict[str, object]]] = {}
     for contract in response["symbols"]:
         if not isinstance(contract, dict):
             continue
@@ -500,7 +501,11 @@ def get_binance_contracts_by_base(
             if normalized_base.startswith(multiplier) and len(normalized_base) > len(multiplier):
                 aliases.append(normalized_base[len(multiplier) :])
                 break
-        item = {"symbol": symbol, "base_asset": base_asset}
+        item: dict[str, object] = {
+            "symbol": symbol,
+            "base_asset": base_asset,
+            "source_data": contract,
+        }
         for alias in aliases:
             contracts_by_base.setdefault(alias, []).append(item)
     return contracts_by_base
@@ -567,6 +572,7 @@ def collect_ranked_symbols(
                         symbol=symbol,
                         market_cap=market_cap,
                         provider_id=coin_id,
+                        source_data={"coingecko_market": coin},
                     )
                 )
 
@@ -590,6 +596,10 @@ def collect_ranked_symbols(
                         symbol=contract_symbol,
                         market_cap=market_cap,
                         provider_id=coin_id,
+                        source_data={
+                            "coingecko_market": coin,
+                            "binance_contract": contract["source_data"],
+                        },
                     )
                 )
                 if len(results["binance"]) >= top_n:
@@ -632,6 +642,10 @@ def collect_ranked_symbols(
                     provider_id=record.provider_id,
                     network=pool[0] if pool else None,
                     pool_address=pool[1] if pool else None,
+                    source_data={
+                        **(record.source_data or {}),
+                        "coingecko_pools": pool_responses[query],
+                    },
                 )
             )
         results["coingecko"] = enriched_records
@@ -656,6 +670,7 @@ class SymbolStore:
                     provider_id TEXT NOT NULL,
                     network TEXT,
                     pool_address TEXT,
+                    source_data_json TEXT,
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (source, rank)
                 )
@@ -668,6 +683,10 @@ class SymbolStore:
                 connection.execute("ALTER TABLE symbols ADD COLUMN network TEXT")
             if "pool_address" not in symbol_columns:
                 connection.execute("ALTER TABLE symbols ADD COLUMN pool_address TEXT")
+            if "source_data_json" not in symbol_columns:
+                connection.execute(
+                    "ALTER TABLE symbols ADD COLUMN source_data_json TEXT"
+                )
             connection.execute(
                 """
                 CREATE INDEX IF NOT EXISTS symbols_source_symbol
@@ -705,6 +724,15 @@ class SymbolStore:
                 record.provider_id,
                 record.network,
                 record.pool_address,
+                (
+                    json.dumps(
+                        record.source_data,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                    if record.source_data is not None
+                    else None
+                ),
                 updated_at,
             )
             for record in records
@@ -716,9 +744,9 @@ class SymbolStore:
                 INSERT INTO symbols
                     (
                         source, rank, symbol, market_cap, provider_id,
-                        network, pool_address, updated_at
+                        network, pool_address, source_data_json, updated_at
                     )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
             )
@@ -750,7 +778,9 @@ class SymbolStore:
         with closing(sqlite3.connect(self.database_path, timeout=30)) as connection, connection:
             rows = connection.execute(
                 """
-                SELECT rank, symbol, market_cap, provider_id, network, pool_address
+                SELECT
+                    rank, symbol, market_cap, provider_id, network, pool_address,
+                    source_data_json
                 FROM symbols
                 WHERE source = ?
                 ORDER BY rank
@@ -778,6 +808,7 @@ class SymbolStore:
                     "provider_id": row[3],
                     "network": row[4],
                     "pool_address": row[5],
+                    "source_data": json.loads(row[6]) if row[6] is not None else None,
                 }
                 for row in rows
             ],

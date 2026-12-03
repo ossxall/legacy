@@ -37,10 +37,17 @@ class FakeClient:
 
 class CollectRankedSymbolsTests(unittest.TestCase):
     def test_coingecko_symbol_keeps_the_case_returned_by_the_provider(self) -> None:
+        coin = {
+            "id": "figure-heloc",
+            "symbol": "fIgR_HeLoC",
+            "market_cap": 10.0,
+            "current_price": 1.25,
+            "total_volume": 1234.5,
+        }
         client = FakeClient(
             pages={
                 1: [
-                    {"id": "figure-heloc", "symbol": "fIgR_HeLoC", "market_cap": 10.0},
+                    coin,
                     {"id": "no-cap", "symbol": "ignored", "market_cap": None},
                 ]
             }
@@ -50,6 +57,10 @@ class CollectRankedSymbolsTests(unittest.TestCase):
 
         self.assertEqual(result["coingecko"][0].symbol, "fIgR_HeLoC")
         self.assertEqual(result["coingecko"][0].rank, 1)
+        self.assertEqual(
+            result["coingecko"][0].source_data,
+            {"coingecko_market": coin, "coingecko_pools": {"data": [], "included": []}},
+        )
         self.assertEqual(client.requested_pages, [1])
 
     def test_coingecko_catalog_contains_the_full_ranked_coin_symbol_list(self) -> None:
@@ -128,6 +139,10 @@ class CollectRankedSymbolsTests(unittest.TestCase):
 
         self.assertEqual(result["coingecko"][0].network, "base")
         self.assertEqual(result["coingecko"][0].pool_address, "0xbitcoinpool")
+        self.assertEqual(
+            result["coingecko"][0].source_data["coingecko_pools"],
+            client.pools["btc"],
+        )
 
 
     def test_binance_contracts_are_ranked_by_market_cap_and_kept_exactly(self) -> None:
@@ -139,6 +154,7 @@ class CollectRankedSymbolsTests(unittest.TestCase):
                         "baseAsset": "1000SHIB",
                         "status": "TRADING",
                         "contractType": "PERPETUAL",
+                        "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.01"}],
                     },
                     {
                         "symbol": "NOTTRADING",
@@ -160,6 +176,14 @@ class CollectRankedSymbolsTests(unittest.TestCase):
 
         self.assertEqual(result["binance"][0].symbol, "1000ShIbUsdt")
         self.assertEqual(result["binance"][0].market_cap, 50.0)
+        self.assertEqual(
+            result["binance"][0].source_data["binance_contract"]["filters"],
+            [{"filterType": "PRICE_FILTER", "tickSize": "0.01"}],
+        )
+        self.assertEqual(
+            result["binance"][0].source_data["coingecko_market"]["id"],
+            "shiba-inu",
+        )
 
     def test_binance_reads_more_pages_until_top_n_contracts_are_found(self) -> None:
         first_page = [
@@ -281,9 +305,39 @@ class SymbolStoreTests(unittest.TestCase):
                         "provider_id": "bitcoin",
                         "network": "eth",
                         "pool_address": "0x1234",
+                        "source_data": None,
                     }
                 ],
             )
+
+    def test_snapshot_persists_and_returns_source_api_data(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            store = service.SymbolStore(Path(directory) / "symbols.db")
+            source_data = {
+                "coingecko_market": {
+                    "id": "bitcoin",
+                    "current_price": 65_000,
+                    "market_cap_rank": 1,
+                },
+                "coingecko_pools": {"data": [{"id": "eth_0x1234"}], "included": []},
+            }
+            store.replace_source(
+                "coingecko",
+                [
+                    service.SymbolRecord(
+                        1,
+                        "BTC",
+                        100.0,
+                        "bitcoin",
+                        source_data=source_data,
+                    )
+                ],
+                1,
+            )
+
+            snapshot = store.get_snapshot("coingecko")
+
+            self.assertEqual(snapshot["records"][0]["source_data"], source_data)
 
     def test_existing_database_is_migrated_with_empty_pool_columns(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -316,6 +370,9 @@ class SymbolStoreTests(unittest.TestCase):
             self.assertEqual(
                 store.get_snapshot("coingecko")["records"][0]["network"],
                 None,
+            )
+            self.assertIsNone(
+                store.get_snapshot("coingecko")["records"][0]["source_data"]
             )
 
     def test_empty_update_does_not_delete_existing_symbols(self) -> None:

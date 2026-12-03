@@ -9,14 +9,17 @@ en SQLite. No requiere dependencias externas; usa la biblioteca estándar.
   conserva los símbolos tal como los devuelve CoinGecko, incluida su
   combinación original de mayúsculas y minúsculas. Para cada ticker busca pools
   en CoinGecko Onchain, asocia el token por su `coingecko_coin_id` exacto y
-  conserva ranking, `provider_id`, red y dirección del pool en SQLite. Si
-  CoinGecko no encuentra un pool para una moneda, sus campos de pool quedan
-  vacíos. Requiere `COINGECKO_API_KEY`.
+  conserva ranking, `provider_id`, red y dirección del pool en SQLite. También
+  persiste el payload original de mercados y la respuesta completa de búsqueda
+  de pools para cada símbolo. Si CoinGecko no encuentra un pool para una moneda,
+  sus campos de pool quedan vacíos, pero la respuesta de búsqueda se conserva.
+  Requiere `COINGECKO_API_KEY`.
 - **`binance`**: Binance Futures USDⓈ-M no ofrece capitalización de mercado.
   Por eso, el servicio cruza el ranking de capitalización de CoinGecko con los
   contratos perpetuos activos de `/fapi/v1/exchangeInfo` y guarda el campo
   `symbol` de Binance sin modificarlo (por ejemplo, `BTCUSDT`). También requiere
-  una API key de CoinGecko para construir ese ranking.
+  una API key de CoinGecko para construir ese ranking. Persiste además los datos
+  originales del mercado CoinGecko y del contrato Binance asociado.
 
 `--top` es un entero y aplica a cada fuente. CoinGecko pagina hasta completar
 la cantidad solicitada. Para Binance, se recorren páginas adicionales de
@@ -92,6 +95,11 @@ Las respuestas de símbolos contienen `source`, `count`, `symbols`, `records`,
 `requested_top_n` y `updated_at`. `symbols` mantiene la lista de tickers para
 compatibilidad; `records` incluye para cada elemento su ranking,
 `market_cap`, `provider_id` y, para CoinGecko, `network` y `pool_address`.
+Cada registro también incluye `source_data`, que contiene los objetos originales
+devueltos por las API (`coingecko_market`, `binance_contract` cuando aplica y
+`coingecko_pools` para CoinGecko). Los campos resumidos existentes se mantienen
+para compatibilidad. Este campo está presente en todas las variantes de `/symbols`,
+tanto en la respuesta conjunta como al consultar cualquiera de las fuentes.
 Por ejemplo:
 
 ```bash
@@ -141,9 +149,10 @@ recursos: configura allí una imagen publicada en un registry y aplica
 El archivo contiene dos tablas:
 
 - `symbols`: `source`, `rank`, `symbol`, `market_cap`, `provider_id` y
-  `network`, `pool_address` y `updated_at`. El reemplazo se hace en una
-  transacción por fuente; refrescar Binance no borra CoinGecko ni viceversa.
-  Las columnas de pool son nullable y se agregan automáticamente a bases de
-  datos existentes.
+  `network`, `pool_address`, `source_data_json` y `updated_at`. `source_data_json`
+  conserva los payloads originales de las API asociados a cada símbolo. El
+  reemplazo se hace en una transacción por fuente; refrescar Binance no borra
+  CoinGecko ni viceversa. Las nuevas columnas se agregan automáticamente a
+  bases de datos existentes.
 - `source_updates`: hora de última actualización, top solicitado y cantidad
   guardada para cada fuente.

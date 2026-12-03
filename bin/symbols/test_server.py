@@ -20,14 +20,34 @@ class SymbolsServerTests(unittest.TestCase):
         store.replace_source(
             "binance",
             [
-                service.SymbolRecord(1, "BTCUSDT", 100.0, "bitcoin"),
-                service.SymbolRecord(2, "ETHUSDT", 50.0, "ethereum"),
+                service.SymbolRecord(
+                    1,
+                    "BTCUSDT",
+                    100.0,
+                    "bitcoin",
+                    source_data={"binance_contract": {"symbol": "BTCUSDT"}},
+                ),
+                service.SymbolRecord(
+                    2,
+                    "ETHUSDT",
+                    50.0,
+                    "ethereum",
+                    source_data={"binance_contract": {"symbol": "ETHUSDT"}},
+                ),
             ],
             2,
         )
         store.replace_source(
             "coingecko",
-            [service.SymbolRecord(1, "fIgR_HeLoC", 100.0, "figure-heloc")],
+            [
+                service.SymbolRecord(
+                    1,
+                    "fIgR_HeLoC",
+                    100.0,
+                    "figure-heloc",
+                    source_data={"coingecko_market": {"current_price": 1.25}},
+                )
+            ],
             1,
         )
         self.http_server = ThreadingHTTPServer(
@@ -56,6 +76,10 @@ class SymbolsServerTests(unittest.TestCase):
         self.assertEqual(response["count"], 1)
         self.assertEqual(response["requested_top_n"], 1)
         self.assertIsNotNone(response["updated_at"])
+        self.assertEqual(
+            response["records"][0]["source_data"],
+            {"coingecko_market": {"current_price": 1.25}},
+        )
 
     def test_source_can_be_selected_in_the_path(self) -> None:
         response = self.get_json("/symbols/binance")
@@ -67,6 +91,42 @@ class SymbolsServerTests(unittest.TestCase):
 
         self.assertEqual(response["binance"]["symbols"], ["BTCUSDT", "ETHUSDT"])
         self.assertEqual(response["coingecko"]["symbols"], ["fIgR_HeLoC"])
+        self.assertEqual(
+            response["binance"]["records"][0]["source_data"],
+            {"binance_contract": {"symbol": "BTCUSDT"}},
+        )
+        self.assertEqual(
+            response["coingecko"]["records"][0]["source_data"],
+            {"coingecko_market": {"current_price": 1.25}},
+        )
+
+    def test_all_source_routes_include_the_original_source_payload(self) -> None:
+        for path, source, expected_payload in (
+            (
+                "/symbols?source=binance",
+                "binance",
+                {"binance_contract": {"symbol": "BTCUSDT"}},
+            ),
+            (
+                "/symbols/binance",
+                "binance",
+                {"binance_contract": {"symbol": "BTCUSDT"}},
+            ),
+            (
+                "/symbols?source=coingecko",
+                "coingecko",
+                {"coingecko_market": {"current_price": 1.25}},
+            ),
+            (
+                "/symbols/coingecko",
+                "coingecko",
+                {"coingecko_market": {"current_price": 1.25}},
+            ),
+        ):
+            with self.subTest(path=path):
+                response = self.get_json(path)
+                self.assertEqual(response["source"], source)
+                self.assertEqual(response["records"][0]["source_data"], expected_payload)
 
     def test_readiness_endpoint_checks_the_store(self) -> None:
         self.assertEqual(self.get_json("/readyz"), {"status": "ready"})
