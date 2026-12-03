@@ -71,6 +71,20 @@ class SqueezeDivergenceTests(unittest.TestCase):
         self.assertFalse(rows[0]["bearish_divergence"])
         self.assertIsNone(rows[0]["bearish_divergence_from"])
 
+    def test_warmup_matches_pine_na_and_ternary_colors(self):
+        row = calculate_squeeze(
+            [{"high": 11, "low": 9, "close": 10}],
+            length=2,
+            length_kc=2,
+        )[0]
+
+        self.assertIsNone(row["sqz_on"])
+        self.assertIsNone(row["sqz_off"])
+        self.assertIsNone(row["no_sqz"])
+        self.assertIsNone(row["val"])
+        self.assertEqual(row["bcolor"], "maroon")
+        self.assertEqual(row["scolor"], "gray")
+
     def test_rejects_invalid_pivot_widths(self):
         with self.assertRaises(ValueError):
             calculate_squeeze([], pivot_left=0)

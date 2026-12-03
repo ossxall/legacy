@@ -155,7 +155,7 @@ def calculate_indicators(
     _validate_period(length_kc, "length_kc")
     _validate_period(pivot_left, "pivot_left")
     _validate_period(pivot_right, "pivot_right")
-    _validate_multiplier(mult, "mult")
+    mult = _validate_multiplier(mult, "mult")
     mult_kc = _validate_multiplier(mult_kc, "mult_kc")
     if not isinstance(use_true_range, bool):
         raise ValueError("use_true_range must be a boolean")
@@ -229,25 +229,22 @@ def calculate_indicators(
     for bb_lower, bb_upper, kc_lower, kc_upper in zip(
         lower_bb, upper_bb, lower_kc, upper_kc
     ):
+        bands_ready = all(
+            value is not None for value in (bb_lower, bb_upper, kc_lower, kc_upper)
+        )
         on = (
-            bb_lower is not None
-            and kc_lower is not None
-            and bb_upper is not None
-            and kc_upper is not None
-            and bb_lower > kc_lower
-            and bb_upper < kc_upper
+            bb_lower > kc_lower and bb_upper < kc_upper
+            if bands_ready
+            else None
         )
         off = (
-            bb_lower is not None
-            and kc_lower is not None
-            and bb_upper is not None
-            and kc_upper is not None
-            and bb_lower < kc_lower
-            and bb_upper > kc_upper
+            bb_lower < kc_lower and bb_upper > kc_upper
+            if bands_ready
+            else None
         )
         sqz_on.append(on)
         sqz_off.append(off)
-        no_sqz.append(not on and not off)
+        no_sqz.append(not on and not off if bands_ready else None)
 
     # Momentum source in the original:
     # close - avg(avg(highest(high), lowest(low)), sma(close)).
@@ -269,14 +266,21 @@ def calculate_indicators(
         previous_value = values[index - 1] if index > 0 else None
         previous_value = previous_value if previous_value is not None else 0.0
         if value is None:
-            bar_color = None
+            # Pine's nested ternaries treat an ``na`` condition as false, so
+            # both comparisons fall through to the final color.
+            bar_color = "maroon"
         elif value > 0:
             bar_color = "lime" if value > previous_value else "green"
         else:
             bar_color = "red" if value < previous_value else "maroon"
 
+        # Pine's ternary also takes the false branch for an ``na`` condition.
         squeeze_color = (
-            "blue" if no_sqz[index] else "black" if sqz_on[index] else "gray"
+            "blue"
+            if no_sqz[index] is True
+            else "black"
+            if sqz_on[index] is True
+            else "gray"
         )
         row.update(
             {
