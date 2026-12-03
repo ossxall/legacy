@@ -18,9 +18,18 @@ use axum::{
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
+};
 use tokio::sync::Mutex;
-use tracing::warn;
+use tracing::{error, info, warn};
+
+static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
 pub struct AppState {
@@ -71,13 +80,16 @@ impl AppState {
 
 #[derive(Debug, Deserialize)]
 struct MarketQuery {
+    #[serde(default)]
     symbol: String,
+    #[serde(default)]
     timeframe: String,
     limit: Option<String>,
     source: Option<String>,
     network: Option<String>,
     pool_address: Option<String>,
     provider_id: Option<String>,
+    symbol_metadata: Option<String>,
 }
 
 #[derive(Debug)]
@@ -115,6 +127,97 @@ impl IntoResponse for ApiError {
     }
 }
 
+fn log_request_received(request_id: u64, route: &str, query: &MarketQuery) {
+    let metadata = query
+        .symbol_metadata
+        .as_deref()
+        .and_then(|payload| serde_json::from_str::<Value>(payload).ok());
+    let metadata_valid = query.symbol_metadata.is_some() && metadata.is_some();
+    let metadata_fields = metadata.as_ref().map(json_field_paths).unwrap_or_default();
+    let source_data_present = metadata
+        .as_ref()
+        .and_then(|payload| payload.get("source_data"))
+        .is_some_and(|payload| !payload.is_null());
+
+    info!(
+        request_id,
+        route,
+        source = query.source.as_deref().unwrap_or("binance"),
+        source_present = query.source.is_some(),
+        symbol = %query.symbol,
+        symbol_present = !query.symbol.trim().is_empty(),
+        timeframe = %query.timeframe,
+        timeframe_present = !query.timeframe.trim().is_empty(),
+        limit = query.limit.as_deref().unwrap_or("<default>"),
+        network = query.network.as_deref().unwrap_or("<missing>"),
+        pool_address = query.pool_address.as_deref().unwrap_or("<missing>"),
+        provider_id = query.provider_id.as_deref().unwrap_or("<missing>"),
+        symbol_metadata_present = query.symbol_metadata.is_some(),
+        symbol_metadata_bytes = query.symbol_metadata.as_ref().map_or(0, String::len),
+        symbol_metadata_valid = metadata_valid,
+        source_data_present,
+        symbol_metadata_fields = ?metadata_fields,
+        "market request received"
+    );
+}
+
+fn json_field_paths(value: &Value) -> Vec<String> {
+    fn collect(value: &Value, prefix: &str, fields: &mut BTreeSet<String>) {
+        if fields.len() >= 128 {
+            return;
+        }
+        match value {
+            Value::Object(object) => {
+                for (key, value) in object {
+                    if fields.len() >= 128 {
+                        break;
+                    }
+                    let path = if prefix.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{prefix}.{key}")
+                    };
+                    fields.insert(path.clone());
+                    collect(value, &path, fields);
+                }
+            }
+            Value::Array(values) => {
+                for value in values.iter().take(3) {
+                    collect(value, prefix, fields);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut fields = BTreeSet::new();
+    collect(value, "", &mut fields);
+    fields.into_iter().collect()
+}
+
+fn log_request_failure(request_id: u64, route: &str, started_at: Instant, error: &ApiError) {
+    let duration_ms = started_at.elapsed().as_millis() as u64;
+    if error.status.is_server_error() {
+        error!(
+            request_id,
+            route,
+            status = error.status.as_u16(),
+            duration_ms,
+            error = %error.message,
+            "market request failed"
+        );
+    } else {
+        warn!(
+            request_id,
+            route,
+            status = error.status.as_u16(),
+            duration_ms,
+            error = %error.message,
+            "market request rejected"
+        );
+    }
+}
+
 pub fn router(config: Config) -> Router {
     let state = AppState::new(config);
     Router::new()
@@ -133,29 +236,70 @@ async fn history_handler(
     State(state): State<AppState>,
     Query(query): Query<MarketQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let (source_name, symbol, timeframe, limit, coingecko_target) = validate_query(&query, true)?;
-    let source = state
-        .source(&source_name, &symbol, coingecko_target)
-        .await
-        .map_err(source_configuration_error)?;
-    let candles = load_history(
-        source.as_ref(),
-        &symbol,
-        &timeframe,
-        limit,
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .await
-    .map_err(ApiError::unavailable)?;
+    let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    let started_at = Instant::now();
+    const ROUTE: &str = "/live/market/klines";
+    log_request_received(request_id, ROUTE, &query);
 
-    Ok(Json(json!({
-        "symbol": symbol,
-        "source": source_name,
-        "timeframe": timeframe,
-        "limit": limit,
-        "count": candles.len(),
-        "candles": candles,
-    })))
+    let result = async {
+        let (source_name, symbol, timeframe, limit, coingecko_target) =
+            validate_query(&query, true)?;
+        info!(
+            request_id,
+            source = %source_name,
+            symbol = %symbol,
+            timeframe = %timeframe,
+            limit,
+            "market request validated"
+        );
+        let source = state
+            .source(&source_name, &symbol, coingecko_target)
+            .await
+            .map_err(source_configuration_error)?;
+        info!(
+            request_id,
+            source = %source_name,
+            symbol = %symbol,
+            "market source ready; fetching history"
+        );
+        let candles = load_history(
+            source.as_ref(),
+            &symbol,
+            &timeframe,
+            limit,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .map_err(ApiError::unavailable)?;
+
+        Ok::<_, ApiError>(Json(json!({
+            "symbol": symbol,
+            "source": source_name,
+            "timeframe": timeframe,
+            "limit": limit,
+            "count": candles.len(),
+            "candles": candles,
+        })))
+    }
+    .await;
+
+    match result {
+        Ok(Json(payload)) => {
+            info!(
+                request_id,
+                route = ROUTE,
+                status = StatusCode::OK.as_u16(),
+                duration_ms = started_at.elapsed().as_millis() as u64,
+                candle_count = payload["count"].as_u64().unwrap_or_default(),
+                "market request completed"
+            );
+            Ok(Json(payload))
+        }
+        Err(error) => {
+            log_request_failure(request_id, ROUTE, started_at, &error);
+            Err(error)
+        }
+    }
 }
 
 async fn websocket_handler(
@@ -163,13 +307,54 @@ async fn websocket_handler(
     Query(query): Query<MarketQuery>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let (source_name, symbol, timeframe, _, coingecko_target) = validate_query(&query, false)?;
-    let source = state
-        .source(&source_name, &symbol, coingecko_target)
-        .await
-        .map_err(source_configuration_error)?;
-    Ok(upgrade
-        .on_upgrade(move |socket| handle_websocket(socket, source, source_name, symbol, timeframe)))
+    let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    let started_at = Instant::now();
+    const ROUTE: &str = "/live/market/ws";
+    log_request_received(request_id, ROUTE, &query);
+
+    let (source_name, symbol, timeframe, _, coingecko_target) = match validate_query(&query, false)
+    {
+        Ok(validated) => validated,
+        Err(error) => {
+            log_request_failure(request_id, ROUTE, started_at, &error);
+            return Err(error);
+        }
+    };
+    info!(
+        request_id,
+        source = %source_name,
+        symbol = %symbol,
+        timeframe = %timeframe,
+        "market WebSocket request validated"
+    );
+    let source = match state.source(&source_name, &symbol, coingecko_target).await {
+        Ok(source) => source,
+        Err(error) => {
+            let error = source_configuration_error(error);
+            log_request_failure(request_id, ROUTE, started_at, &error);
+            return Err(error);
+        }
+    };
+    info!(
+        request_id,
+        route = ROUTE,
+        status = StatusCode::SWITCHING_PROTOCOLS.as_u16(),
+        source = %source_name,
+        symbol = %symbol,
+        timeframe = %timeframe,
+        "market WebSocket upgrade accepted"
+    );
+    Ok(upgrade.on_upgrade(move |socket| {
+        handle_websocket(
+            socket,
+            source,
+            source_name,
+            symbol,
+            timeframe,
+            request_id,
+            started_at,
+        )
+    }))
 }
 
 fn source_configuration_error(error: anyhow::Error) -> ApiError {
@@ -237,11 +422,30 @@ async fn handle_websocket(
     source_name: String,
     symbol: String,
     timeframe: String,
+    request_id: u64,
+    started_at: Instant,
 ) {
+    info!(
+        request_id,
+        route = "/live/market/ws",
+        source = %source_name,
+        symbol = %symbol,
+        timeframe = %timeframe,
+        phase = "initial_fetch",
+        "market WebSocket processing started"
+    );
     let now_ms = chrono::Utc::now().timestamp_millis();
     let current_bucket = match bucket_start(now_ms, &timeframe) {
         Ok(bucket) => bucket,
         Err(error) => {
+            error!(
+                request_id,
+                route = "/live/market/ws",
+                phase = "timeframe_bucket",
+                error = %error,
+                duration_ms = started_at.elapsed().as_millis() as u64,
+                "market WebSocket request failed"
+            );
             let _ = send_json(
                 &mut socket,
                 &json!({ "type": "error", "source": source_name, "symbol": symbol, "error": error }),
@@ -250,26 +454,48 @@ async fn handle_websocket(
             return;
         }
     };
-    let mut current_source_candles =
-        match source.fetch_candles(&symbol, current_bucket, now_ms).await {
-            Ok(candles) => candles
+    let mut current_source_candles = match source
+        .fetch_candles(&symbol, current_bucket, now_ms)
+        .await
+    {
+        Ok(candles) => {
+            let candles = candles
                 .into_iter()
                 .filter(|candle| bucket_start(candle.open_time, &timeframe) == Ok(current_bucket))
-                .collect::<Vec<_>>(),
-            Err(error) => {
-                let _ = send_json(
-                    &mut socket,
-                    &json!({
-                        "type": "error",
-                        "source": source_name,
-                        "symbol": symbol,
-                        "error": error.to_string(),
-                    }),
-                )
-                .await;
-                return;
-            }
-        };
+                .collect::<Vec<_>>();
+            info!(
+                request_id,
+                route = "/live/market/ws",
+                phase = "initial_fetch",
+                status = "completed",
+                candle_count = candles.len(),
+                "market WebSocket upstream request completed"
+            );
+            candles
+        }
+        Err(error) => {
+            error!(
+                request_id,
+                route = "/live/market/ws",
+                phase = "initial_fetch",
+                status = "failed",
+                error = %error,
+                duration_ms = started_at.elapsed().as_millis() as u64,
+                "market WebSocket upstream request failed"
+            );
+            let _ = send_json(
+                &mut socket,
+                &json!({
+                    "type": "error",
+                    "source": source_name,
+                    "symbol": symbol,
+                    "error": error.to_string(),
+                }),
+            )
+            .await;
+            return;
+        }
+    };
     current_source_candles.sort_by_key(|candle| candle.open_time);
     let initial = current_source_candles
         .last()
@@ -287,12 +513,45 @@ async fn handle_websocket(
     .await
     .is_err()
     {
+        warn!(
+            request_id,
+            route = "/live/market/ws",
+            phase = "initial_snapshot",
+            status = "send_failed",
+            duration_ms = started_at.elapsed().as_millis() as u64,
+            "market WebSocket request ended before sending the initial snapshot"
+        );
         return;
     }
+    info!(
+        request_id,
+        route = "/live/market/ws",
+        phase = "initial_snapshot",
+        status = "sent",
+        "market WebSocket initial snapshot sent"
+    );
 
     let mut updates = match source.subscribe(&symbol).await {
-        Ok(updates) => updates,
+        Ok(updates) => {
+            info!(
+                request_id,
+                route = "/live/market/ws",
+                phase = "subscribe",
+                status = "completed",
+                "market WebSocket subscribed to source updates"
+            );
+            updates
+        }
         Err(error) => {
+            error!(
+                request_id,
+                route = "/live/market/ws",
+                phase = "subscribe",
+                status = "failed",
+                error = %error,
+                duration_ms = started_at.elapsed().as_millis() as u64,
+                "market WebSocket source subscription failed"
+            );
             let _ = send_json(
                 &mut socket,
                 &json!({
@@ -308,6 +567,7 @@ async fn handle_websocket(
     };
 
     let mut current_bucket = current_bucket;
+    let outcome: &str;
     loop {
         tokio::select! {
             update = updates.next() => {
@@ -316,7 +576,7 @@ async fn handle_websocket(
                         let bucket = match bucket_start(candle.open_time, &timeframe) {
                             Ok(bucket) => bucket,
                             Err(error) => {
-                                warn!(%error, "could not calculate market update bucket");
+                                warn!(request_id, %error, "could not calculate market update bucket");
                                 continue;
                             }
                         };
@@ -355,13 +615,22 @@ async fn handle_websocket(
                                 .await
                                 .is_err()
                                 {
+                                    outcome = "websocket_send_failed";
                                     break;
                                 }
                             }
-                            Err(error) => warn!(%error, "could not resample direct market update"),
+                            Err(error) => warn!(request_id, %error, "could not resample direct market update"),
                         }
                     }
                     Some(Err(error)) => {
+                        error!(
+                            request_id,
+                            route = "/live/market/ws",
+                            phase = "source_updates",
+                            status = "failed",
+                            error = %error,
+                            "market WebSocket source updates failed"
+                        );
                         let _ = send_json(
                             &mut socket,
                             &json!({
@@ -372,19 +641,39 @@ async fn handle_websocket(
                             }),
                         )
                         .await;
+                        outcome = "source_updates_failed";
                         break;
                     }
-                    None => break,
+                    None => {
+                        outcome = "source_updates_ended";
+                        break;
+                    },
                 }
             }
             message = socket.recv() => {
                 match message {
                     Some(Ok(Message::Ping(payload))) => {
                         if socket.send(Message::Pong(payload)).await.is_err() {
+                            outcome = "websocket_send_failed";
                             break;
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(Message::Close(_))) | None => {
+                        outcome = "client_disconnected";
+                        break;
+                    }
+                    Some(Err(error)) => {
+                        warn!(
+                            request_id,
+                            route = "/live/market/ws",
+                            phase = "websocket",
+                            status = "receive_failed",
+                            error = %error,
+                            "market WebSocket client connection ended with an error"
+                        );
+                        outcome = "websocket_receive_failed";
+                        break;
+                    }
                     Some(Ok(Message::Text(_))) | Some(Ok(Message::Binary(_))) => {
                         // This endpoint is server-push only. Ignore client data.
                     }
@@ -392,6 +681,26 @@ async fn handle_websocket(
                 }
             }
         }
+    }
+    let duration_ms = started_at.elapsed().as_millis() as u64;
+    if outcome == "client_disconnected" {
+        info!(
+            request_id,
+            route = "/live/market/ws",
+            status = "closed",
+            outcome,
+            duration_ms,
+            "market WebSocket request completed"
+        );
+    } else {
+        warn!(
+            request_id,
+            route = "/live/market/ws",
+            status = "ended",
+            outcome,
+            duration_ms,
+            "market WebSocket request ended"
+        );
     }
 }
 
@@ -415,6 +724,16 @@ fn validate_query(
         ));
     }
     let requested_symbol = query.symbol.trim();
+    if requested_symbol.is_empty() {
+        return Err(ApiError::bad_request(
+            "missing required query attribute: symbol",
+        ));
+    }
+    if query.timeframe.trim().is_empty() {
+        return Err(ApiError::bad_request(
+            "missing required query attribute: timeframe",
+        ));
+    }
     let symbol = if source == "coingecko" {
         requested_symbol.to_owned()
     } else {
@@ -601,6 +920,31 @@ async fn readyz_handler() -> Json<Value> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn request_payload_diagnostics_include_nested_source_attributes() {
+        let fields = json_field_paths(&json!({
+            "rank": 4,
+            "source_data": {
+                "coingecko_market": {"current_price": 123.5},
+                "coingecko_pools": {
+                    "data": [{"attributes": {"address": "0x1234"}}]
+                }
+            }
+        }));
+
+        assert!(fields.iter().any(|field| field == "rank"));
+        assert!(
+            fields
+                .iter()
+                .any(|field| field == "source_data.coingecko_market.current_price")
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|field| field == "source_data.coingecko_pools.data.attributes.address")
+        );
+    }
+
     fn candle(open_time: i64, open: f64, close: f64) -> Candle {
         Candle {
             open_time,
@@ -630,6 +974,7 @@ mod tests {
             network: None,
             pool_address: None,
             provider_id: None,
+            symbol_metadata: None,
         };
         let (source, symbol, timeframe, limit, pool) = validate_query(&query, true).unwrap();
         assert_eq!(source, "twelvedata");
@@ -656,6 +1001,7 @@ mod tests {
             network: Some("polygon_pos".to_string()),
             pool_address: Some("0x1234".to_string()),
             provider_id: Some("wrapped-ether".to_string()),
+            symbol_metadata: None,
         };
         let (_, symbol, _, _, target) = validate_query(&query, true).unwrap();
         assert_eq!(symbol, "FIGR_HELOC");
@@ -683,6 +1029,7 @@ mod tests {
             network: Some("polygon_pos".to_string()),
             pool_address: Some("0x1234".to_string()),
             provider_id: None,
+            symbol_metadata: None,
         };
         let (_, symbol, _, _, _) = validate_query(&query, true).unwrap();
         assert_eq!(symbol, "FiGr_HeLoC");
@@ -706,6 +1053,7 @@ mod tests {
             network: None,
             pool_address: None,
             provider_id: Some("figure-heloc".to_string()),
+            symbol_metadata: None,
         };
 
         let (_, symbol, _, _, target) = validate_query(&query, true).unwrap();
@@ -715,6 +1063,30 @@ mod tests {
             target,
             Some(CoinGeckoTarget::CoinId(provider_id)) if provider_id == "figure-heloc"
         ));
+    }
+
+    #[test]
+    fn reports_missing_required_query_attributes() {
+        let query = MarketQuery {
+            symbol: String::new(),
+            timeframe: "1m".to_string(),
+            limit: Some("10".to_string()),
+            source: Some("binance".to_string()),
+            network: None,
+            pool_address: None,
+            provider_id: None,
+            symbol_metadata: None,
+        };
+        let error = validate_query(&query, true).unwrap_err();
+        assert!(error.message.contains("symbol"));
+
+        let query = MarketQuery {
+            symbol: "BTCUSDT".to_string(),
+            timeframe: String::new(),
+            ..query
+        };
+        let error = validate_query(&query, true).unwrap_err();
+        assert!(error.message.contains("timeframe"));
     }
 
     #[test]
