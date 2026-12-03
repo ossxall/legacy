@@ -46,6 +46,12 @@ pub struct SymbolMetadata {
     pub raw_payload: Option<Value>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SymbolChoice {
+    pub symbol: String,
+    pub provider_id: Option<String>,
+}
+
 impl SourceCatalog {
     fn loading() -> Self {
         Self {
@@ -100,7 +106,52 @@ impl SourceCatalog {
         }
     }
 
-    pub fn record_for_symbol(&self, symbol: &str) -> Option<&SymbolMetadata> {
+    pub fn choices(&self) -> Vec<SymbolChoice> {
+        self.symbols
+            .iter()
+            .enumerate()
+            .map(|(index, symbol)| {
+                let provider_id = self
+                    .records
+                    .get(index)
+                    .filter(|record| record.symbol == *symbol)
+                    .and_then(|record| record.provider_id.clone());
+                SymbolChoice {
+                    symbol: symbol.clone(),
+                    provider_id,
+                }
+            })
+            .collect()
+    }
+
+    pub fn choice_label(&self, choice: &SymbolChoice) -> String {
+        let duplicate_count = self
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.as_str() == choice.symbol)
+            .count();
+        if duplicate_count > 1 {
+            format!(
+                "{} · {}",
+                choice.symbol,
+                choice.provider_id.as_deref().unwrap_or("sin provider_id")
+            )
+        } else {
+            choice.symbol.clone()
+        }
+    }
+
+    pub fn record_for_choice(
+        &self,
+        symbol: &str,
+        provider_id: Option<&str>,
+    ) -> Option<&SymbolMetadata> {
+        if let Some(provider_id) = provider_id {
+            return self.records.iter().find(|record| {
+                record.symbol == symbol && record.provider_id.as_deref() == Some(provider_id)
+            });
+        }
+
         self.records
             .iter()
             .find(|record| {
@@ -387,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn selects_a_pool_metadata_record_when_tickers_are_duplicated() {
+    fn duplicate_tickers_are_labeled_and_selected_by_provider_id() {
         let catalog = super::SourceCatalog::ready(
             vec!["DUP".to_owned(), "DUP".to_owned()].into(),
             vec![
@@ -416,9 +467,19 @@ mod tests {
             Arc::new(json!({})),
         );
 
+        let choices = catalog.choices();
+        assert_eq!(choices.len(), 2);
+        assert_eq!(catalog.choice_label(&choices[0]), "DUP · first-coin");
+        assert_eq!(catalog.choice_label(&choices[1]), "DUP · second-coin");
         assert_eq!(
             catalog
-                .record_for_symbol("DUP")
+                .record_for_choice("DUP", Some("first-coin"))
+                .and_then(|record| record.provider_id.as_deref()),
+            Some("first-coin")
+        );
+        assert_eq!(
+            catalog
+                .record_for_choice("DUP", Some("second-coin"))
                 .and_then(|record| record.provider_id.as_deref()),
             Some("second-coin")
         );

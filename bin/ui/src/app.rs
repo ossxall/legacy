@@ -22,7 +22,7 @@ use crate::{
         FeedStatus, spawn_calculation_worker,
     },
     network::{NetworkCommand, NetworkRuntime},
-    symbol_catalog::{CatalogStatus, SymbolCatalog},
+    symbol_catalog::{CatalogStatus, SymbolCatalog, SymbolChoice},
     theme::{self, BACKGROUND, LIME, MUTED, PANEL, TEXT},
 };
 
@@ -61,15 +61,32 @@ const TIMEFRAME_OPTIONS: [&str; 14] = [
     "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w",
 ];
 
-fn symbols_for_source<'a>(source: &str, catalog: &'a SymbolCatalog) -> Vec<&'a str> {
+fn choices_for_source(source: &str, catalog: &SymbolCatalog) -> Vec<SymbolChoice> {
     match source {
         "binance" | "coingecko" => catalog
             .for_source(source)
-            .map(|catalog| catalog.symbols.iter().map(String::as_str).collect())
+            .map(|catalog| catalog.choices())
             .unwrap_or_default(),
-        "twelvedata" => TWELVEDATA_SYMBOLS.to_vec(),
+        "twelvedata" => TWELVEDATA_SYMBOLS
+            .iter()
+            .map(|symbol| SymbolChoice {
+                symbol: (*symbol).to_owned(),
+                provider_id: None,
+            })
+            .collect(),
         _ => Vec::new(),
     }
+}
+
+fn choice_label(source: &str, catalog: &SymbolCatalog, choice: &SymbolChoice) -> String {
+    catalog
+        .for_source(source)
+        .map(|source_catalog| source_catalog.choice_label(choice))
+        .unwrap_or_else(|| choice.symbol.clone())
+}
+
+fn choice_matches(choice: &SymbolChoice, symbol: &str, provider_id: Option<&str>) -> bool {
+    choice.symbol == symbol && choice.provider_id.as_deref() == provider_id
 }
 
 fn contains_ascii_case_insensitive(value: &str, query: &str) -> bool {
@@ -106,16 +123,19 @@ fn feed_key_from_catalog(
     catalog: &SymbolCatalog,
     source: String,
     symbol: String,
+    provider_id: Option<String>,
     timeframe: String,
 ) -> FeedKey {
-    let metadata = catalog
-        .for_source(&source)
-        .and_then(|source_catalog| source_catalog.record_for_symbol(&symbol));
+    let metadata = catalog.for_source(&source).and_then(|source_catalog| {
+        source_catalog.record_for_choice(&symbol, provider_id.as_deref())
+    });
     FeedKey {
         source,
         symbol,
         timeframe,
-        provider_id: metadata.and_then(|record| record.provider_id.clone()),
+        provider_id: metadata
+            .and_then(|record| record.provider_id.clone())
+            .or(provider_id),
         network: metadata.and_then(|record| record.network.clone()),
         pool_address: metadata.and_then(|record| record.pool_address.clone()),
         symbol_metadata: metadata
@@ -144,6 +164,7 @@ pub struct ChartApp {
     initial_setup_open: bool,
     initial_source: String,
     initial_symbol: String,
+    initial_provider_id: Option<String>,
     initial_symbol_filter: String,
     add_symbol_filter: String,
     initial_timeframe: String,
@@ -187,6 +208,7 @@ impl ChartApp {
             initial_setup_open: true,
             initial_source: "binance".to_string(),
             initial_symbol: config.symbol,
+            initial_provider_id: None,
             initial_symbol_filter: String::new(),
             add_symbol_filter: String::new(),
             initial_timeframe: "1m".to_string(),
@@ -201,25 +223,42 @@ impl ChartApp {
         }
 
         self.symbol_catalog = catalog;
-        let Some(source_catalog) = self.symbol_catalog.for_source(&self.initial_source) else {
-            return;
-        };
-        if source_catalog.symbols.is_empty()
-            || source_catalog
-                .symbols
-                .iter()
-                .any(|symbol| symbol == &self.initial_symbol)
-        {
+        let choices = choices_for_source(&self.initial_source, &self.symbol_catalog);
+        if choices.is_empty() {
             return;
         }
 
-        if let Some(symbol) = source_catalog.symbols.first() {
-            let previous = std::mem::replace(&mut self.initial_symbol, symbol.clone());
+        if choices.iter().any(|choice| {
+            choice_matches(
+                choice,
+                &self.initial_symbol,
+                self.initial_provider_id.as_deref(),
+            )
+        }) {
+            return;
+        }
+
+        if self.initial_provider_id.is_none()
+            && let Some(choice) = choices
+                .iter()
+                .find(|choice| choice.symbol == self.initial_symbol)
+        {
+            self.initial_provider_id = choice.provider_id.clone();
+            return;
+        }
+
+        if let Some(choice) = choices.first() {
+            let previous = std::mem::replace(&mut self.initial_symbol, choice.symbol.clone());
+            let previous_provider =
+                std::mem::replace(&mut self.initial_provider_id, choice.provider_id.clone());
             self.logger.info(
                 None,
                 format!(
-                    "Símbolo inicial {previous} no está en el catálogo {}; seleccionado {symbol}",
-                    self.initial_source
+                    "Símbolo inicial {previous} ({}) no está en el catálogo {}; seleccionado {} ({})",
+                    previous_provider.as_deref().unwrap_or("sin provider_id"),
+                    self.initial_source,
+                    choice.symbol,
+                    choice.provider_id.as_deref().unwrap_or("sin provider_id")
                 ),
             );
         }
@@ -248,8 +287,8 @@ impl ChartApp {
                                 )
                                 .ui(ui, |ui| {
                                     ui.set_min_width(240.0);
-                                    let symbols = symbols_for_source(source, &symbol_catalog);
-                                    if symbols.is_empty() {
+                                    let choices = choices_for_source(source, &symbol_catalog);
+                                    if choices.is_empty() {
                                         let status = symbol_catalog
                                             .for_source(source)
                                             .map_or(CatalogStatus::Unavailable, |catalog| {
@@ -264,7 +303,7 @@ impl ChartApp {
                                     }
                                     if source != "twelvedata" {
                                         ui.label(
-                                            RichText::new(format!("{} símbolos", symbols.len()))
+                                            RichText::new(format!("{} símbolos", choices.len()))
                                                 .small()
                                                 .color(MUTED),
                                         );
@@ -279,16 +318,22 @@ impl ChartApp {
                                     egui::ScrollArea::vertical()
                                         .max_height(340.0)
                                         .show(ui, |ui| {
-                                            for symbol in symbols.into_iter().filter(|symbol| {
-                                                contains_ascii_case_insensitive(symbol, query)
+                                            for choice in choices.into_iter().filter(|choice| {
+                                                contains_ascii_case_insensitive(
+                                                    &choice_label(source, &symbol_catalog, choice),
+                                                    query,
+                                                )
                                             }) {
+                                                let label =
+                                                    choice_label(source, &symbol_catalog, &choice);
                                                 matching_symbols += 1;
-                                                ui.menu_button(symbol, |ui| {
+                                                ui.menu_button(label, |ui| {
                                                     for timeframe in TIMEFRAME_OPTIONS {
                                                         if ui.button(timeframe).clicked() {
                                                             add_tab = Some((
                                                                 source.to_string(),
-                                                                symbol.to_string(),
+                                                                choice.symbol.clone(),
+                                                                choice.provider_id.clone(),
                                                                 timeframe.to_string(),
                                                             ));
                                                             ui.close();
@@ -338,12 +383,18 @@ impl ChartApp {
                             ui.horizontal(|ui| {
                                 for (index, tab) in self.tabs.iter().enumerate() {
                                     ui.spacing_mut().item_spacing.x = 3.0;
+                                    let tab_choice = SymbolChoice {
+                                        symbol: tab.key.symbol.clone(),
+                                        provider_id: tab.key.provider_id.clone(),
+                                    };
+                                    let display_symbol =
+                                        choice_label(&tab.key.source, &symbol_catalog, &tab_choice);
                                     if ui
                                         .selectable_label(
                                             self.active_tab == index,
                                             RichText::new(format!(
                                                 "{} · {}  {}",
-                                                tab.key.source, tab.key.symbol, tab.key.timeframe
+                                                tab.key.source, display_symbol, tab.key.timeframe
                                             ))
                                             .small()
                                             .strong(),
@@ -383,25 +434,32 @@ impl ChartApp {
 
         if let Some(index) = close_tab {
             self.close_tab(index);
-        } else if let Some((source, symbol, timeframe)) = add_tab {
+        } else if let Some((source, symbol, provider_id, timeframe)) = add_tab {
             if let Some(index) = self.tabs.iter().position(|tab| {
                 tab.key.source == source
                     && tab.key.symbol == symbol
+                    && tab.key.provider_id == provider_id
                     && tab.key.timeframe == timeframe
             }) {
                 self.activate_tab(index);
             } else {
-                self.open_tab(source, symbol, timeframe);
+                self.open_tab(source, symbol, provider_id, timeframe);
             }
         } else if let Some(index) = activate_tab {
             self.activate_tab(index);
         }
     }
 
-    fn open_tab(&mut self, source: String, symbol: String, timeframe: String) {
+    fn open_tab(
+        &mut self,
+        source: String,
+        symbol: String,
+        provider_id: Option<String>,
+        timeframe: String,
+    ) {
         let feed_id = self.next_feed_id;
         self.next_feed_id += 1;
-        let key = self.make_feed_key(source, symbol, timeframe);
+        let key = self.make_feed_key(source, symbol, provider_id, timeframe);
         let chart_layout = ChartKind::DEFAULT
             .into_iter()
             .map(|kind| self.new_chart(kind))
@@ -489,8 +547,14 @@ impl ChartApp {
         self.activate_tab(self.tabs.len() - 1);
     }
 
-    fn make_feed_key(&self, source: String, symbol: String, timeframe: String) -> FeedKey {
-        feed_key_from_catalog(&self.symbol_catalog, source, symbol, timeframe)
+    fn make_feed_key(
+        &self,
+        source: String,
+        symbol: String,
+        provider_id: Option<String>,
+        timeframe: String,
+    ) -> FeedKey {
+        feed_key_from_catalog(&self.symbol_catalog, source, symbol, provider_id, timeframe)
     }
 
     fn new_chart(&mut self, kind: ChartKind) -> Chart {
@@ -889,23 +953,41 @@ impl ChartApp {
                     }
                 });
             let source_changed = self.initial_source != previous_source;
-            let symbols = symbols_for_source(&self.initial_source, &symbol_catalog);
+            let choices = choices_for_source(&self.initial_source, &symbol_catalog);
             if source_changed {
-                self.initial_symbol = symbols.first().copied().unwrap_or_default().to_string();
+                if let Some(choice) = choices.first() {
+                    self.initial_symbol = choice.symbol.clone();
+                    self.initial_provider_id = choice.provider_id.clone();
+                } else {
+                    self.initial_symbol.clear();
+                    self.initial_provider_id = None;
+                }
                 self.initial_symbol_filter.clear();
             }
 
             let source_catalog = symbol_catalog.for_source(&self.initial_source);
             let source_catalog_status =
                 source_catalog.map_or(CatalogStatus::Unavailable, |catalog| catalog.status);
-            let selected_symbol_text =
-                if self.initial_symbol.is_empty() && self.initial_source != "twelvedata" {
-                    catalog_status_message(&self.initial_source, source_catalog_status)
-                } else {
-                    &self.initial_symbol
-                };
+            let selected_symbol_text = choices
+                .iter()
+                .find(|choice| {
+                    choice_matches(
+                        choice,
+                        &self.initial_symbol,
+                        self.initial_provider_id.as_deref(),
+                    )
+                })
+                .map(|choice| choice_label(&self.initial_source, &symbol_catalog, choice))
+                .unwrap_or_else(|| {
+                    if self.initial_symbol.is_empty() && self.initial_source != "twelvedata" {
+                        catalog_status_message(&self.initial_source, source_catalog_status)
+                            .to_owned()
+                    } else {
+                        self.initial_symbol.clone()
+                    }
+                });
             egui::ComboBox::from_label("Symbol")
-                .selected_text(selected_symbol_text)
+                .selected_text(&selected_symbol_text)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show_ui(ui, |ui| {
                     if self.initial_source != "twelvedata" {
@@ -919,18 +1001,22 @@ impl ChartApp {
                     egui::ScrollArea::vertical()
                         .max_height(280.0)
                         .show(ui, |ui| {
-                            for symbol in symbols
-                                .iter()
-                                .filter(|symbol| contains_ascii_case_insensitive(symbol, query))
-                            {
-                                if ui
-                                    .selectable_value(
-                                        &mut self.initial_symbol,
-                                        (*symbol).to_string(),
-                                        *symbol,
-                                    )
-                                    .clicked()
-                                {
+                            for choice in choices.iter().filter(|choice| {
+                                contains_ascii_case_insensitive(
+                                    &choice_label(&self.initial_source, &symbol_catalog, choice),
+                                    query,
+                                )
+                            }) {
+                                let is_selected = choice_matches(
+                                    choice,
+                                    &self.initial_symbol,
+                                    self.initial_provider_id.as_deref(),
+                                );
+                                let label =
+                                    choice_label(&self.initial_source, &symbol_catalog, choice);
+                                if ui.selectable_label(is_selected, label).clicked() {
+                                    self.initial_symbol = choice.symbol.clone();
+                                    self.initial_provider_id = choice.provider_id.clone();
                                     ui.close();
                                 }
                             }
@@ -966,7 +1052,13 @@ impl ChartApp {
                     || (matches!(
                         source_catalog_status,
                         CatalogStatus::Ready | CatalogStatus::Stale
-                    ) && symbols.iter().any(|symbol| *symbol == self.initial_symbol)));
+                    ) && choices.iter().any(|choice| {
+                        choice_matches(
+                            choice,
+                            &self.initial_symbol,
+                            self.initial_provider_id.as_deref(),
+                        )
+                    })));
             if ui
                 .add_enabled(can_load, egui::Button::new("Cargar chart"))
                 .clicked()
@@ -974,19 +1066,25 @@ impl ChartApp {
                 selected_market = Some((
                     self.initial_source.clone(),
                     self.initial_symbol.clone(),
+                    self.initial_provider_id.clone(),
                     self.initial_timeframe.clone(),
                 ));
             }
         });
 
-        if let Some((source, symbol, timeframe)) = selected_market {
-            let key = self.make_feed_key(source.clone(), symbol.clone(), timeframe.clone());
+        if let Some((source, symbol, provider_id, timeframe)) = selected_market {
+            let key = self.make_feed_key(
+                source.clone(),
+                symbol.clone(),
+                provider_id.clone(),
+                timeframe.clone(),
+            );
             self.initial_setup_open = false;
             self.logger.info(
                 Some(feed_label(&key)),
                 "Selección inicial de mercado confirmada",
             );
-            self.open_tab(source, symbol, timeframe);
+            self.open_tab(source, symbol, provider_id, timeframe);
         }
     }
 
@@ -1428,6 +1526,14 @@ impl eframe::App for ChartApp {
 }
 
 fn feed_label(key: &FeedKey) -> String {
+    if key.source == "coingecko"
+        && let Some(provider_id) = &key.provider_id
+    {
+        return format!(
+            "{}/{}/{} [{}]",
+            key.source, key.symbol, key.timeframe, provider_id
+        );
+    }
     format!("{}/{}/{}", key.source, key.symbol, key.timeframe)
 }
 
@@ -1623,9 +1729,9 @@ mod tests {
         ChartLayout, MAX_CHART_PAGES, MAX_CHARTS, add_chart_to_layout, bar_close_countdown_seconds,
         bar_close_timestamp_ms, calculate_stop_loss_prices, can_close_chart,
         catalog_status_message, chart_page_count, chart_page_for_chart_index, chart_page_range,
-        chart_page_window_geometry, chart_window_geometry, contains_ascii_case_insensitive,
-        feed_key_from_catalog, format_countdown, format_market_price, remove_chart_from_layout,
-        source_label, symbols_for_source,
+        chart_page_window_geometry, chart_window_geometry, choices_for_source,
+        contains_ascii_case_insensitive, feed_key_from_catalog, format_countdown,
+        format_market_price, remove_chart_from_layout, source_label,
     };
     use crate::symbol_catalog::{CatalogStatus, SourceCatalog, SymbolCatalog, SymbolMetadata};
     use eframe::egui::{Rect, pos2};
@@ -1663,7 +1769,10 @@ mod tests {
             },
         };
         assert_eq!(
-            symbols_for_source("binance", &catalog),
+            choices_for_source("binance", &catalog)
+                .iter()
+                .map(|choice| choice.symbol.as_str())
+                .collect::<Vec<_>>(),
             vec!["BTCUSDT", "ETHUSDT", "ADAUSDT", "SOLUSDT"]
         );
         assert_eq!(source_label("binance"), "Binance");
@@ -1672,7 +1781,10 @@ mod tests {
     #[test]
     fn symbol_choices_match_the_twelve_data_feed() {
         assert_eq!(
-            symbols_for_source("twelvedata", &SymbolCatalog::loading()),
+            choices_for_source("twelvedata", &SymbolCatalog::loading())
+                .iter()
+                .map(|choice| choice.symbol.as_str())
+                .collect::<Vec<_>>(),
             vec!["EUR/USD"]
         );
         assert_eq!(source_label("twelvedata"), "Twelve Data");
@@ -1715,7 +1827,10 @@ mod tests {
         };
 
         assert_eq!(
-            symbols_for_source("coingecko", &catalog),
+            choices_for_source("coingecko", &catalog)
+                .iter()
+                .map(|choice| choice.symbol.as_str())
+                .collect::<Vec<_>>(),
             vec!["WETHUSDC", "BTCUSDC"]
         );
         assert_eq!(source_label("coingecko"), "CoinGecko");
@@ -1724,14 +1839,68 @@ mod tests {
             &catalog,
             "coingecko".to_owned(),
             "WETHUSDC".to_owned(),
+            Some("wrapped-ether".to_owned()),
             "1m".to_owned(),
         );
         assert_eq!(feed_key.provider_id.as_deref(), Some("wrapped-ether"));
         assert_eq!(feed_key.network.as_deref(), Some("eth"));
         assert_eq!(feed_key.pool_address.as_deref(), Some("0x1234"));
+        assert_eq!(feed_key.symbol_metadata, Some(symbol_payload.to_string()));
+    }
+
+    #[test]
+    fn duplicate_ticker_feed_uses_the_selected_provider_metadata() {
+        let catalog = SymbolCatalog {
+            binance: SourceCatalog {
+                status: CatalogStatus::Loading,
+                symbols: Vec::<String>::new().into(),
+                records: Vec::new().into(),
+                response_payload: None,
+            },
+            coingecko: SourceCatalog {
+                status: CatalogStatus::Ready,
+                symbols: vec!["DUP".to_owned(), "DUP".to_owned()].into(),
+                records: vec![
+                    SymbolMetadata {
+                        rank: Some(1),
+                        symbol: "DUP".to_owned(),
+                        market_cap: Some(20.0),
+                        provider_id: Some("first-coin".to_owned()),
+                        network: Some("eth".to_owned()),
+                        pool_address: Some("0xfirst".to_owned()),
+                        source_data: None,
+                        raw_payload: Some(serde_json::json!({"provider_id": "first-coin"})),
+                    },
+                    SymbolMetadata {
+                        rank: Some(2),
+                        symbol: "DUP".to_owned(),
+                        market_cap: Some(10.0),
+                        provider_id: Some("second-coin".to_owned()),
+                        network: Some("base".to_owned()),
+                        pool_address: Some("0xsecond".to_owned()),
+                        source_data: None,
+                        raw_payload: Some(serde_json::json!({"provider_id": "second-coin"})),
+                    },
+                ]
+                .into(),
+                response_payload: None,
+            },
+        };
+
+        let feed_key = feed_key_from_catalog(
+            &catalog,
+            "coingecko".to_owned(),
+            "DUP".to_owned(),
+            Some("second-coin".to_owned()),
+            "1m".to_owned(),
+        );
+
+        assert_eq!(feed_key.provider_id.as_deref(), Some("second-coin"));
+        assert_eq!(feed_key.network.as_deref(), Some("base"));
+        assert_eq!(feed_key.pool_address.as_deref(), Some("0xsecond"));
         assert_eq!(
             feed_key.symbol_metadata,
-            Some(symbol_payload.to_string())
+            Some(r#"{"provider_id":"second-coin"}"#.to_owned())
         );
     }
 
@@ -1751,16 +1920,17 @@ mod tests {
                 response_payload: None,
             },
         };
-        let symbol = symbols_for_source("coingecko", &catalog)[0];
+        let choice = choices_for_source("coingecko", &catalog)[0].clone();
 
-        assert_eq!(symbol, "FIGR_HELOC");
-        assert!(contains_ascii_case_insensitive(symbol, "figr"));
-        assert_eq!(symbol, "FIGR_HELOC");
+        assert_eq!(choice.symbol, "FIGR_HELOC");
+        assert!(contains_ascii_case_insensitive(&choice.symbol, "figr"));
+        assert_eq!(choice.symbol, "FIGR_HELOC");
         assert_eq!(
             feed_key_from_catalog(
                 &catalog,
                 "coingecko".to_owned(),
-                symbol.to_owned(),
+                choice.symbol,
+                choice.provider_id,
                 "4h".to_owned(),
             )
             .symbol,
@@ -1770,8 +1940,8 @@ mod tests {
 
     #[test]
     fn catalog_sources_have_no_static_symbol_fallback_when_empty() {
-        assert!(symbols_for_source("binance", &SymbolCatalog::loading()).is_empty());
-        assert!(symbols_for_source("coingecko", &SymbolCatalog::loading()).is_empty());
+        assert!(choices_for_source("binance", &SymbolCatalog::loading()).is_empty());
+        assert!(choices_for_source("coingecko", &SymbolCatalog::loading()).is_empty());
     }
 
     #[test]

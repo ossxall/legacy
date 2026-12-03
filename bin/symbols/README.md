@@ -13,13 +13,18 @@ en SQLite. No requiere dependencias externas; usa la biblioteca estándar.
   persiste el payload original de mercados y la respuesta completa de búsqueda
   de pools para cada símbolo. Si CoinGecko no encuentra un pool para una moneda,
   sus campos de pool quedan vacíos, pero la respuesta de búsqueda se conserva.
-  Requiere `COINGECKO_API_KEY`.
+  Si la consulta de pools falla, se guarda igualmente el ranking sin pool y se
+  registra una advertencia. Requiere `COINGECKO_API_KEY`.
 - **`binance`**: Binance Futures USDⓈ-M no ofrece capitalización de mercado.
   Por eso, el servicio cruza el ranking de capitalización de CoinGecko con los
   contratos perpetuos activos de `/fapi/v1/exchangeInfo` y guarda el campo
   `symbol` de Binance sin modificarlo (por ejemplo, `BTCUSDT`). También requiere
   una API key de CoinGecko para construir ese ranking. Persiste además los datos
-  originales del mercado CoinGecko y del contrato Binance asociado.
+  originales del mercado CoinGecko y del contrato Binance asociado. Si un ticker
+  coincide con varias monedas, o varios tickers/alias pueden corresponder al
+  mismo contrato, se excluye para no asociarlo arbitrariamente. La ambigüedad se
+  comprueba con el listado completo de CoinGecko; si no se puede verificar, se
+  aborta la actualización para conservar los datos existentes.
 
 `--top` es un entero y aplica a cada fuente. CoinGecko pagina hasta completar
 la cantidad solicitada. Para Binance, se recorren páginas adicionales de

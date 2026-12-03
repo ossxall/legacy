@@ -16,15 +16,32 @@ class FakeClient:
         exchange_info: object | None = None,
         pages: dict[int, object] | None = None,
         pools: dict[str, object] | None = None,
+        coin_list: object | None = None,
     ) -> None:
         self.exchange_info = exchange_info or {"symbols": []}
         self.pages = pages or {}
         self.pools = pools or {}
+        self.coin_list = coin_list
         self.requested_pages: list[int] = []
         self.requested_pool_queries: list[str] = []
+        self.coin_list_requests = 0
 
     def get_binance_exchange_info(self) -> object:
         return self.exchange_info
+
+    def get_coingecko_coin_list(self) -> object:
+        self.coin_list_requests += 1
+        if self.coin_list is not None:
+            return self.coin_list
+        return [
+            {"id": coin["id"], "symbol": coin["symbol"]}
+            for page in self.pages.values()
+            if isinstance(page, list)
+            for coin in page
+            if isinstance(coin, dict)
+            and isinstance(coin.get("id"), str)
+            and isinstance(coin.get("symbol"), str)
+        ]
 
     def get_coingecko_markets_page(self, page: int, vs_currency: str) -> object:
         self.requested_pages.append(page)
@@ -144,6 +161,45 @@ class CollectRankedSymbolsTests(unittest.TestCase):
             client.pools["btc"],
         )
 
+    def test_pool_lookup_failure_does_not_block_ranked_catalogs(self) -> None:
+        class FailingPoolClient(FakeClient):
+            def get_coingecko_pools(self, query: str) -> object:
+                self.requested_pool_queries.append(query)
+                raise RuntimeError("CoinGecko Onchain temporalmente no disponible")
+
+        client = FailingPoolClient(
+            exchange_info={
+                "symbols": [
+                    {
+                        "symbol": "BTCUSDT",
+                        "baseAsset": "BTC",
+                        "status": "TRADING",
+                        "contractType": "PERPETUAL",
+                    }
+                ]
+            },
+            pages={
+                1: [
+                    {"id": "bitcoin", "symbol": "btc", "market_cap": 100.0},
+                ]
+            },
+        )
+
+        result = service.collect_ranked_symbols(
+            1,
+            ("binance", "coingecko"),
+            "usd",
+            client,
+        )
+
+        self.assertEqual([row.symbol for row in result["binance"]], ["BTCUSDT"])
+        self.assertEqual([row.symbol for row in result["coingecko"]], ["btc"])
+        self.assertIsNone(result["coingecko"][0].network)
+        self.assertIsNone(result["coingecko"][0].pool_address)
+        self.assertIsNone(
+            result["coingecko"][0].source_data["coingecko_pools"]
+        )
+
 
     def test_binance_contracts_are_ranked_by_market_cap_and_kept_exactly(self) -> None:
         client = FakeClient(
@@ -212,6 +268,143 @@ class CollectRankedSymbolsTests(unittest.TestCase):
 
         self.assertEqual(client.requested_pages, [1, 2])
         self.assertEqual([row.symbol for row in result["binance"]], ["THREEUSDT"])
+
+    def test_binance_omits_contracts_with_ambiguous_coingecko_tickers(self) -> None:
+        client = FakeClient(
+            exchange_info={
+                "symbols": [
+                    {
+                        "symbol": "DUPUSDT",
+                        "baseAsset": "DUP",
+                        "status": "TRADING",
+                        "contractType": "PERPETUAL",
+                    },
+                    {
+                        "symbol": "DUPBUSD",
+                        "baseAsset": "DUP",
+                        "status": "TRADING",
+                        "contractType": "PERPETUAL",
+                    },
+                    {
+                        "symbol": "GOODUSDT",
+                        "baseAsset": "GOOD",
+                        "status": "TRADING",
+                        "contractType": "PERPETUAL",
+                    },
+                ]
+            },
+            pages={
+                1: [
+                    {"id": "duplicate-one", "symbol": "dup", "market_cap": 30.0},
+                    {"id": "duplicate-two", "symbol": "DUP", "market_cap": 20.0},
+                    {"id": "good-coin", "symbol": "good", "market_cap": 10.0},
+                ]
+            },
+        )
+
+        with patch.object(service, "COINS_PER_PAGE", 3):
+            result = service.collect_ranked_symbols(1, ("binance",), "usd", client)
+
+        self.assertEqual([row.symbol for row in result["binance"]], ["GOODUSDT"])
+        self.assertEqual(result["binance"][0].rank, 1)
+        self.assertEqual(result["binance"][0].provider_id, "good-coin")
+
+    def test_binance_checks_ticker_ambiguity_beyond_ranked_market_pages(self) -> None:
+        client = FakeClient(
+            exchange_info={
+                "symbols": [
+                    {
+                        "symbol": "DUPUSDT",
+                        "baseAsset": "DUP",
+                        "status": "TRADING",
+                        "contractType": "PERPETUAL",
+                    },
+                    {
+                        "symbol": "GOODUSDT",
+                        "baseAsset": "GOOD",
+                        "status": "TRADING",
+                        "contractType": "PERPETUAL",
+                    },
+                ]
+            },
+            pages={
+                1: [{"id": "duplicate-one", "symbol": "DUP", "market_cap": 30.0}],
+                2: [{"id": "duplicate-two", "symbol": "dup", "market_cap": 20.0}],
+                3: [{"id": "good-coin", "symbol": "good", "market_cap": 10.0}],
+            },
+            coin_list=[
+                {"id": "duplicate-one", "symbol": "DUP"},
+                {"id": "duplicate-two", "symbol": "dup"},
+                {"id": "good-coin", "symbol": "good"},
+            ],
+        )
+
+        with patch.object(service, "COINS_PER_PAGE", 1):
+            result = service.collect_ranked_symbols(1, ("binance",), "usd", client)
+
+        self.assertEqual(client.coin_list_requests, 1)
+        self.assertEqual(client.requested_pages, [1, 2, 3])
+        self.assertEqual([row.symbol for row in result["binance"]], ["GOODUSDT"])
+        self.assertEqual(result["binance"][0].provider_id, "good-coin")
+
+    def test_binance_checks_all_aliases_before_associating_a_contract(self) -> None:
+        client = FakeClient(
+            exchange_info={
+                "symbols": [
+                    {
+                        "symbol": "1000DUPUSDT",
+                        "baseAsset": "1000DUP",
+                        "status": "TRADING",
+                        "contractType": "PERPETUAL",
+                    },
+                    {
+                        "symbol": "GOODUSDT",
+                        "baseAsset": "GOOD",
+                        "status": "TRADING",
+                        "contractType": "PERPETUAL",
+                    },
+                ]
+            },
+            pages={
+                1: [{"id": "scaled-coin", "symbol": "1000dup", "market_cap": 30.0}],
+                2: [{"id": "base-coin", "symbol": "dup", "market_cap": 20.0}],
+                3: [{"id": "good-coin", "symbol": "good", "market_cap": 10.0}],
+            },
+            coin_list=[
+                {"id": "scaled-coin", "symbol": "1000dup"},
+                {"id": "base-coin", "symbol": "dup"},
+                {"id": "good-coin", "symbol": "good"},
+            ],
+        )
+
+        with patch.object(service, "COINS_PER_PAGE", 1):
+            result = service.collect_ranked_symbols(1, ("binance",), "usd", client)
+
+        self.assertEqual(client.requested_pages, [1, 2, 3])
+        self.assertEqual([row.symbol for row in result["binance"]], ["GOODUSDT"])
+
+    def test_binance_does_not_rank_when_coin_list_cannot_verify_uniqueness(self) -> None:
+        client = FakeClient(
+            exchange_info={
+                "symbols": [
+                    {
+                        "symbol": "BTCUSDT",
+                        "baseAsset": "BTC",
+                        "status": "TRADING",
+                        "contractType": "PERPETUAL",
+                    }
+                ]
+            },
+            pages={
+                1: [{"id": "bitcoin", "symbol": "btc", "market_cap": 100.0}],
+            },
+            coin_list={"error": "unexpected response"},
+        )
+
+        with self.assertRaisesRegex(RuntimeError, r"/coins/list"):
+            service.collect_ranked_symbols(1, ("binance",), "usd", client)
+
+        self.assertEqual(client.requested_pages, [])
 
     def test_binance_stops_when_all_listed_contracts_are_ranked(self) -> None:
         client = FakeClient(

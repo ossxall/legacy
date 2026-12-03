@@ -71,6 +71,8 @@ class MarketDataClient(Protocol):
 
     def get_coingecko_markets_page(self, page: int, vs_currency: str) -> object: ...
 
+    def get_coingecko_coin_list(self) -> object: ...
+
     def get_coingecko_pools(self, query: str) -> object: ...
 
 
@@ -346,6 +348,13 @@ class ApiClient:
             {api_key_header: self.api_key},
         )
 
+    def get_coingecko_coin_list(self) -> object:
+        api_key_header = COINGECKO_API_KEY_HEADERS[self.plan]
+        return self._get_json(
+            f"{COINGECKO_API_ROOTS[self.plan]}/coins/list",
+            {api_key_header: self.api_key},
+        )
+
     def get_coingecko_pools(self, query: str) -> object:
         params = urlencode(
             {
@@ -511,20 +520,71 @@ def get_binance_contracts_by_base(
     return contracts_by_base
 
 
+def get_coingecko_coin_ids_by_symbol(
+    client: MarketDataClient,
+) -> dict[str, set[str]]:
+    """Return all CoinGecko IDs grouped by ticker from the complete coin list."""
+    response = client.get_coingecko_coin_list()
+    if not isinstance(response, list) or not response:
+        raise RuntimeError("respuesta inesperada de CoinGecko en /coins/list")
+
+    coin_ids_by_symbol: dict[str, set[str]] = {}
+    for coin in response:
+        if not isinstance(coin, dict):
+            raise RuntimeError("respuesta inesperada de CoinGecko en /coins/list")
+        coin_id = coin.get("id")
+        symbol = coin.get("symbol")
+        if (
+            not isinstance(coin_id, str)
+            or not coin_id
+            or not isinstance(symbol, str)
+            or not symbol.strip()
+        ):
+            raise RuntimeError("respuesta inesperada de CoinGecko en /coins/list")
+        coin_ids_by_symbol.setdefault(symbol.upper(), set()).add(coin_id)
+
+    if not coin_ids_by_symbol:
+        raise RuntimeError("CoinGecko /coins/list no contiene monedas válidas")
+    return coin_ids_by_symbol
+
+
 def collect_ranked_symbols(
     top_n: int,
     sources: tuple[str, ...],
     vs_currency: str,
     client: MarketDataClient,
 ) -> dict[str, list[SymbolRecord]]:
-    """Rank symbols using exact identifiers accepted by each source adapter."""
+    """Rank by CoinGecko market cap and map each source's identifiers."""
     results: dict[str, list[SymbolRecord]] = {source: [] for source in sources}
     seen_coin_ids: set[str] = set()
-    matched_bases: set[str] = set()
     seen_binance_symbols: set[str] = set()
+    coin_ids_by_symbol = (
+        get_coingecko_coin_ids_by_symbol(client) if "binance" in sources else {}
+    )
+    ambiguous_coingecko_symbols = {
+        symbol for symbol, coin_ids in coin_ids_by_symbol.items() if len(coin_ids) > 1
+    }
+    reported_ambiguous_symbols: set[str] = set()
     contracts_by_base = (
         get_binance_contracts_by_base(client) if "binance" in sources else {}
     )
+    provider_ids_by_binance_symbol: dict[str, set[str]] = {}
+    for base_symbol, contracts in contracts_by_base.items():
+        for contract in contracts:
+            provider_ids_by_binance_symbol.setdefault(contract["symbol"], set()).update(
+                coin_ids_by_symbol.get(base_symbol, set())
+            )
+    binance_provider_by_symbol: dict[str, str] = {}
+    ambiguous_binance_symbols: set[str] = set()
+    for contract_symbol, provider_ids in provider_ids_by_binance_symbol.items():
+        if len(provider_ids) > 1:
+            ambiguous_binance_symbols.add(contract_symbol)
+            logger.warning(
+                "Contrato Binance %s omitido: varias monedas CoinGecko pueden corresponderle",
+                contract_symbol,
+            )
+        elif provider_ids:
+            binance_provider_by_symbol[contract_symbol] = next(iter(provider_ids))
     target_counts = {source: top_n for source in sources}
     if "binance" in target_counts:
         active_contract_count = len(
@@ -576,18 +636,45 @@ def collect_ranked_symbols(
                     )
                 )
 
-            if "binance" not in results or len(results["binance"]) >= top_n:
+            if "binance" not in results:
                 continue
             normalized_base = symbol.upper()
-            if normalized_base in matched_bases:
-                continue
             contracts = contracts_by_base.get(normalized_base, [])
             if not contracts:
                 continue
-            matched_bases.add(normalized_base)
+            if normalized_base in ambiguous_coingecko_symbols:
+                if normalized_base not in reported_ambiguous_symbols:
+                    logger.warning(
+                        "Ticker Binance %s omitido: varias monedas CoinGecko comparten el ticker",
+                        normalized_base,
+                    )
+                    reported_ambiguous_symbols.add(normalized_base)
+                continue
             for contract in contracts:
                 contract_symbol = contract["symbol"]
+                if contract_symbol in ambiguous_binance_symbols:
+                    continue
+                expected_provider_id = binance_provider_by_symbol.get(contract_symbol)
+                if expected_provider_id is None:
+                    continue
+                if expected_provider_id != coin_id:
+                    ambiguous_binance_symbols.add(contract_symbol)
+                    binance_provider_by_symbol.pop(contract_symbol, None)
+                    seen_binance_symbols.discard(contract_symbol)
+                    results["binance"] = [
+                        record
+                        for record in results["binance"]
+                        if record.symbol != contract_symbol
+                    ]
+                    logger.warning(
+                        "Contrato Binance %s omitido: varios activos CoinGecko coinciden con la base %s",
+                        contract_symbol,
+                        normalized_base,
+                    )
+                    continue
                 if contract_symbol in seen_binance_symbols:
+                    continue
+                if len(results["binance"]) >= top_n:
                     continue
                 seen_binance_symbols.add(contract_symbol)
                 results["binance"].append(
@@ -602,8 +689,6 @@ def collect_ranked_symbols(
                         },
                     )
                 )
-                if len(results["binance"]) >= top_n:
-                    break
 
         if all(
             len(results[source]) >= target
@@ -626,14 +711,50 @@ def collect_ranked_symbols(
                 len(records),
             )
 
+    if "binance" in results:
+        results["binance"] = [
+            SymbolRecord(
+                rank=rank,
+                symbol=record.symbol,
+                market_cap=record.market_cap,
+                provider_id=record.provider_id,
+                network=record.network,
+                pool_address=record.pool_address,
+                source_data=record.source_data,
+            )
+            for rank, record in enumerate(results["binance"], start=1)
+        ]
+
     if "coingecko" in results:
-        pool_responses: dict[str, object] = {}
+        pool_responses: dict[str, object | None] = {}
+        pool_query_errors: set[str] = set()
         enriched_records: list[SymbolRecord] = []
         for record in results["coingecko"]:
             query = record.symbol.lower()
             if query not in pool_responses:
-                pool_responses[query] = client.get_coingecko_pools(query)
-            pool = pool_for_coin(pool_responses[query], record.provider_id)
+                try:
+                    pool_responses[query] = client.get_coingecko_pools(query)
+                except (RuntimeError, ValueError, TypeError, KeyError) as error:
+                    pool_responses[query] = None
+                    pool_query_errors.add(query)
+                    logger.warning(
+                        "No se pudieron consultar pools para %s; se guardará el símbolo sin pool: %s",
+                        query,
+                        error,
+                    )
+
+            pool_response = pool_responses[query]
+            pool = None
+            if pool_response is not None and query not in pool_query_errors:
+                try:
+                    pool = pool_for_coin(pool_response, record.provider_id)
+                except (RuntimeError, ValueError, TypeError, KeyError) as error:
+                    pool_query_errors.add(query)
+                    logger.warning(
+                        "Respuesta de pools no válida para %s; se guardará el símbolo sin pool: %s",
+                        query,
+                        error,
+                    )
             enriched_records.append(
                 SymbolRecord(
                     rank=record.rank,
@@ -644,7 +765,7 @@ def collect_ranked_symbols(
                     pool_address=pool[1] if pool else None,
                     source_data={
                         **(record.source_data or {}),
-                        "coingecko_pools": pool_responses[query],
+                        "coingecko_pools": pool_response,
                     },
                 )
             )

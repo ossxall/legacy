@@ -34,8 +34,9 @@ fuera del clúster, expón el servicio con
 `kubectl port-forward service/symbols 8790:8790`; la UI consulta el catálogo en
 segundo plano y lo actualiza cada minuto. El selector muestra el catálogo
 completo que devuelve cada source: contratos activos de Binance y monedas
-ordenadas por capitalización de CoinGecko. Twelve Data conserva su símbolo
-configurado localmente.
+ordenadas por capitalización de CoinGecko. Si CoinGecko contiene tickers
+duplicados, el selector los distingue por `provider_id` y conserva los metadatos
+de la moneda elegida. Twelve Data conserva su símbolo configurado localmente.
 Para CoinGecko, la UI envía a `/live/feed` y `/live/market` la red, dirección de
 pool e ID de proveedor que recibió en `records` de `/symbols`. Feed usa el pool
 si coincide con su configuración; Market lo usa directamente.
