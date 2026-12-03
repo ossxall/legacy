@@ -200,7 +200,6 @@ pub struct ChartApp {
     logger: AppLogger,
     bar_close_audio: crate::bar_close_audio::BarCloseAudioController,
     logs_open: bool,
-    strategy_open: bool,
     info_bar_visible: bool,
     chart_layout_revision: u64,
     stop_loss_open: bool,
@@ -244,7 +243,6 @@ impl ChartApp {
             logger,
             bar_close_audio: crate::bar_close_audio::BarCloseAudioController::default(),
             logs_open: false,
-            strategy_open: false,
             info_bar_visible: false,
             chart_layout_revision: 0,
             stop_loss_open: false,
@@ -433,18 +431,6 @@ impl ChartApp {
                     if ui.button("Logs").on_hover_text("Estado y logs").clicked() {
                         self.logs_open = true;
                         self.logger.set_dialog_open(true);
-                    }
-                    if ui
-                        .button("strategy")
-                        .on_hover_text("Mostrar estrategia")
-                        .clicked()
-                    {
-                        self.strategy_open = true;
-                        let feed = self
-                            .tabs
-                            .get(self.active_tab)
-                            .map(|tab| feed_label(&tab.key));
-                        self.logger.info(feed, "Diálogo Strategy abierto");
                     }
 
                     egui::ScrollArea::horizontal()
@@ -956,43 +942,6 @@ impl ChartApp {
             logger.clear();
         }
         logger.set_dialog_open(self.logs_open);
-    }
-
-    fn show_strategy_dialog(&mut self, ctx: &egui::Context) {
-        if !self.strategy_open {
-            return;
-        }
-
-        let response =
-            egui::Modal::new(egui::Id::unique("ui-strategy-dialog")).show(ctx, |ui| {
-                ui.set_min_width(380.0);
-                ui.heading(RichText::new("Strategy").color(TEXT));
-                ui.add_space(8.0);
-
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("1.").strong().color(LIME));
-                    ui.label(
-                        RichText::new(
-                            "Mirar en 4h el squeeze y confirmar que queda camino por recorrer en el squeeze de 1h.",
-                        )
-                        .color(TEXT),
-                    );
-                });
-                ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("2.").strong().color(LIME));
-                    ui.label(RichText::new("Mirar el ADX en 4h.").color(TEXT));
-                });
-
-                ui.add_space(12.0);
-                if ui.button("Cerrar").clicked() {
-                    self.strategy_open = false;
-                }
-            });
-
-        if response.should_close() {
-            self.strategy_open = false;
-        }
     }
 
     fn open_stop_loss_dialog(&mut self, feed_id: u64) {
@@ -1584,7 +1533,6 @@ impl eframe::App for ChartApp {
         }
 
         self.show_log_window(ui.ctx());
-        self.show_strategy_dialog(ui.ctx());
 
         match action {
             Some(TabAction::AddChart { feed_id, kind }) => self.add_chart(feed_id, kind),
