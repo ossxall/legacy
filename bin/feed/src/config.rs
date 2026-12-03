@@ -23,22 +23,6 @@ pub struct Config {
     pub ws_connect_timeout_secs: u64,
     pub log_level: String,
     pub twelve_data_api_key: Option<String>,
-    pub coingecko: Option<CoinGeckoConfig>,
-}
-
-#[derive(Clone, Copy)]
-pub enum CoinGeckoApiPlan {
-    Demo,
-    Pro,
-}
-
-#[derive(Clone)]
-pub struct CoinGeckoConfig {
-    pub api_key: String,
-    pub api_plan: CoinGeckoApiPlan,
-    pub network: String,
-    pub pool_address: String,
-    pub poll_interval_secs: u64,
 }
 
 impl Config {
@@ -147,66 +131,6 @@ impl Config {
             None
         };
 
-        let coingecko = if source == "coingecko" {
-            let api_key = env_value("FEED_COINGECKO_API_KEY", "", &local_env)?;
-            let api_key = api_key.trim();
-            ensure!(
-                !api_key.is_empty(),
-                "FEED_COINGECKO_API_KEY is required when FEED_SOURCE=coingecko"
-            );
-
-            let plan = env_value("FEED_COINGECKO_API_PLAN", "demo", &local_env)?
-                .trim()
-                .to_ascii_lowercase();
-            let api_plan = match plan.as_str() {
-                "demo" => CoinGeckoApiPlan::Demo,
-                "pro" => CoinGeckoApiPlan::Pro,
-                _ => bail!("FEED_COINGECKO_API_PLAN must be demo or pro"),
-            };
-
-            let network = env_value("FEED_COINGECKO_NETWORK", "", &local_env)?
-                .trim()
-                .to_ascii_lowercase();
-            ensure!(
-                !network.is_empty()
-                    && network.bytes().all(|byte| {
-                        byte.is_ascii_lowercase()
-                            || byte.is_ascii_digit()
-                            || matches!(byte, b'-' | b'_')
-                    }),
-                "FEED_COINGECKO_NETWORK must be a CoinGecko network ID"
-            );
-
-            let pool_address = env_value("FEED_COINGECKO_POOL_ADDRESS", "", &local_env)?
-                .trim()
-                .to_string();
-            ensure!(
-                (2..=128).contains(&pool_address.len())
-                    && pool_address.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
-                    }),
-                "FEED_COINGECKO_POOL_ADDRESS must be a valid pool address"
-            );
-
-            let poll_interval_secs = env_value("FEED_COINGECKO_POLL_INTERVAL", "10", &local_env)?
-                .parse::<u64>()
-                .context("FEED_COINGECKO_POLL_INTERVAL must be a positive integer")?;
-            ensure!(
-                poll_interval_secs >= 5,
-                "FEED_COINGECKO_POLL_INTERVAL must be at least 5 seconds"
-            );
-
-            Some(CoinGeckoConfig {
-                api_key: api_key.to_string(),
-                api_plan,
-                network,
-                pool_address,
-                poll_interval_secs,
-            })
-        } else {
-            None
-        };
-
         let configured_interval = match env::var("FEED_INTERVAL") {
             Ok(value) => Some(value),
             Err(env::VarError::NotPresent) => local_env.get("FEED_INTERVAL").cloned(),
@@ -229,7 +153,6 @@ impl Config {
             ws_connect_timeout_secs,
             log_level,
             twelve_data_api_key,
-            coingecko,
         })
     }
 }

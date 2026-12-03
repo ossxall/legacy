@@ -64,9 +64,6 @@ struct HistoryQuery {
     timeframe: String,
     limit: Option<String>,
     source: Option<String>,
-    network: Option<String>,
-    pool_address: Option<String>,
-    provider_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,9 +71,6 @@ struct WebSocketQuery {
     symbol: String,
     timeframe: String,
     source: Option<String>,
-    network: Option<String>,
-    pool_address: Option<String>,
-    provider_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -133,13 +127,6 @@ async fn history_handler(
 ) -> Result<Json<Value>, ApiError> {
     validate_symbol(&query.symbol, &state.config.symbol).map_err(ApiError::not_found)?;
     validate_source(query.source.as_deref(), &state.config.source).map_err(ApiError::not_found)?;
-    validate_pool_metadata(
-        query.source.as_deref(),
-        query.network.as_deref(),
-        query.pool_address.as_deref(),
-        query.provider_id.as_deref(),
-        &state.config,
-    )?;
     let timeframe = validate_timeframe(&query.timeframe).map_err(ApiError::bad_request)?;
     let limit = validate_limit(query.limit.as_deref()).map_err(ApiError::bad_request)?;
     let candles = load_history(
@@ -167,82 +154,10 @@ async fn websocket_handler(
 ) -> Result<Response, ApiError> {
     validate_symbol(&query.symbol, &state.config.symbol).map_err(ApiError::not_found)?;
     validate_source(query.source.as_deref(), &state.config.source).map_err(ApiError::not_found)?;
-    validate_pool_metadata(
-        query.source.as_deref(),
-        query.network.as_deref(),
-        query.pool_address.as_deref(),
-        query.provider_id.as_deref(),
-        &state.config,
-    )?;
     let timeframe = validate_timeframe(&query.timeframe)
         .map_err(ApiError::bad_request)?
         .to_string();
     Ok(upgrade.on_upgrade(move |socket| handle_websocket(socket, state, timeframe)))
-}
-
-fn validate_pool_metadata(
-    source: Option<&str>,
-    network: Option<&str>,
-    pool_address: Option<&str>,
-    provider_id: Option<&str>,
-    config: &Config,
-) -> Result<(), ApiError> {
-    let network = network.map(str::trim).filter(|value| !value.is_empty());
-    let pool_address = pool_address
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let provider_id = provider_id.map(str::trim).filter(|value| !value.is_empty());
-
-    match (network, pool_address) {
-        (None, None) if provider_id.is_none() => Ok(()),
-        (None, None) => {
-            if !source
-                .unwrap_or("binance")
-                .trim()
-                .eq_ignore_ascii_case("coingecko")
-            {
-                return Err(ApiError::bad_request(
-                    "provider_id is only valid for source=coingecko",
-                ));
-            }
-            if provider_id.is_some_and(|id| id.len() > 128) {
-                return Err(ApiError::bad_request("invalid CoinGecko provider_id"));
-            }
-            Err(ApiError::not_found(
-                "this feed has no CoinGecko pool configured for the requested provider",
-            ))
-        }
-        (Some(network), Some(pool_address)) => {
-            if !source
-                .unwrap_or("binance")
-                .trim()
-                .eq_ignore_ascii_case("coingecko")
-            {
-                return Err(ApiError::bad_request(
-                    "network and pool_address are only valid for source=coingecko",
-                ));
-            }
-            let Some(coingecko) = config.coingecko.as_ref() else {
-                return Err(ApiError::not_found(
-                    "this feed has no CoinGecko pool configured",
-                ));
-            };
-            if !network.eq_ignore_ascii_case(&coingecko.network)
-                || pool_address != coingecko.pool_address
-            {
-                return Err(ApiError::not_found(
-                    "requested CoinGecko pool does not match this feed",
-                ));
-            }
-            if provider_id.is_some_and(|id| id.len() > 128) {
-                return Err(ApiError::bad_request("invalid CoinGecko provider_id"));
-            }
-            Ok(())
-        }
-        _ => Err(ApiError::bad_request(
-            "network and pool_address must be provided together",
-        )),
-    }
 }
 
 async fn handle_websocket(mut socket: WebSocket, state: AppState, timeframe: String) {
@@ -470,11 +385,7 @@ async fn readyz_handler(State(state): State<AppState>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        config::{CoinGeckoApiPlan, CoinGeckoConfig},
-        database::Database,
-        model::Candle,
-    };
+    use crate::{database::Database, model::Candle};
     use rust_decimal::dec;
     use std::{net::SocketAddr, path::Path};
 
@@ -491,7 +402,6 @@ mod tests {
             ws_connect_timeout_secs: 10,
             log_level: "info".to_string(),
             twelve_data_api_key: None,
-            coingecko: None,
         };
         let database = Arc::new(Database::open(Path::new(":memory:"), "BTCUSDT").unwrap());
         let now_ms = chrono::Utc::now().timestamp_millis();
@@ -527,9 +437,6 @@ mod tests {
                 timeframe: "5m".to_string(),
                 limit: Some("10".to_string()),
                 source: None,
-                network: None,
-                pool_address: None,
-                provider_id: None,
             }),
         )
         .await
@@ -546,61 +453,10 @@ mod tests {
                     timeframe: "5m".to_string(),
                     limit: None,
                     source: None,
-                    network: None,
-                    pool_address: None,
-                    provider_id: None,
                 }),
             )
             .await
             .is_err()
         );
-    }
-
-    #[test]
-    fn feed_accepts_only_the_configured_coingecko_pool_from_symbols() {
-        let config = Config {
-            source: "coingecko".to_string(),
-            symbol: "WETHUSDC".to_string(),
-            db_path: ":memory:".into(),
-            start_time_ms: 0,
-            address: "127.0.0.1:8788".parse::<SocketAddr>().unwrap(),
-            rest_repair_interval_secs: 60,
-            rest_timeout_secs: 20,
-            ws_connect_timeout_secs: 10,
-            log_level: "info".to_string(),
-            twelve_data_api_key: None,
-            coingecko: Some(CoinGeckoConfig {
-                api_key: "test-key".to_string(),
-                api_plan: CoinGeckoApiPlan::Demo,
-                network: "polygon_pos".to_string(),
-                pool_address: "0x1234".to_string(),
-                poll_interval_secs: 10,
-            }),
-        };
-
-        assert!(
-            validate_pool_metadata(
-                Some("coingecko"),
-                Some("polygon_pos"),
-                Some("0x1234"),
-                Some("wrapped-ether"),
-                &config,
-            )
-            .is_ok()
-        );
-        let no_pool =
-            validate_pool_metadata(Some("coingecko"), None, None, Some("figure-heloc"), &config)
-                .unwrap_err();
-        assert_eq!(no_pool.status, StatusCode::NOT_FOUND);
-
-        let error = validate_pool_metadata(
-            Some("coingecko"),
-            Some("eth"),
-            Some("0xabcd"),
-            Some("wrapped-ether"),
-            &config,
-        )
-        .unwrap_err();
-        assert_eq!(error.status, StatusCode::NOT_FOUND);
     }
 }

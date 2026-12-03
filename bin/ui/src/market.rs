@@ -24,9 +24,6 @@ pub struct FeedKey {
     pub source: String,
     pub symbol: String,
     pub timeframe: String,
-    pub provider_id: Option<String>,
-    pub network: Option<String>,
-    pub pool_address: Option<String>,
     pub symbol_metadata: Option<String>,
 }
 
@@ -781,9 +778,6 @@ mod tests {
             source: "binance".to_owned(),
             symbol: "BTCUSDT".to_owned(),
             timeframe: "1m".to_owned(),
-            provider_id: None,
-            network: None,
-            pool_address: None,
             symbol_metadata: None,
         };
         let logger = AppLogger::new(egui::Context::default());

@@ -327,7 +327,6 @@ mod tests {
             rest_poll_interval: Duration::from_secs(60),
             log_level: "info".to_owned(),
             twelve_data_api_key: None,
-            coingecko: None,
         }
     }
 

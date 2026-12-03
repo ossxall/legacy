@@ -44,14 +44,6 @@ pub struct SymbolMetadata {
     pub rank: Option<u32>,
     pub symbol: String,
     #[serde(default)]
-    pub market_cap: Option<f64>,
-    #[serde(default)]
-    pub provider_id: Option<String>,
-    #[serde(default)]
-    pub network: Option<String>,
-    #[serde(default)]
-    pub pool_address: Option<String>,
-    #[serde(default)]
     pub source_data: Option<Value>,
     #[serde(default)]
     pub price_tick_size: Option<String>,
@@ -62,7 +54,6 @@ pub struct SymbolMetadata {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SymbolChoice {
     pub symbol: String,
-    pub provider_id: Option<String>,
 }
 
 impl SourceCatalog {
@@ -113,55 +104,18 @@ impl SourceCatalog {
     pub fn choices(&self) -> Vec<SymbolChoice> {
         self.symbols
             .iter()
-            .enumerate()
-            .map(|(index, symbol)| {
-                let provider_id = self
-                    .records
-                    .get(index)
-                    .filter(|record| record.symbol == *symbol)
-                    .and_then(|record| record.provider_id.clone());
-                SymbolChoice {
-                    symbol: symbol.clone(),
-                    provider_id,
-                }
+            .map(|symbol| SymbolChoice {
+                symbol: symbol.clone(),
             })
             .collect()
     }
 
     pub fn choice_label(&self, choice: &SymbolChoice) -> String {
-        let duplicate_count = self
-            .symbols
-            .iter()
-            .filter(|symbol| symbol.as_str() == choice.symbol)
-            .count();
-        if duplicate_count > 1 {
-            format!(
-                "{} · {}",
-                choice.symbol,
-                choice.provider_id.as_deref().unwrap_or("without provider_id")
-            )
-        } else {
-            choice.symbol.clone()
-        }
+        choice.symbol.clone()
     }
 
-    pub fn record_for_choice(
-        &self,
-        symbol: &str,
-        provider_id: Option<&str>,
-    ) -> Option<&SymbolMetadata> {
-        if let Some(provider_id) = provider_id {
-            return self.records.iter().find(|record| {
-                record.symbol == symbol && record.provider_id.as_deref() == Some(provider_id)
-            });
-        }
-
-        self.records
-            .iter()
-            .find(|record| {
-                record.symbol == symbol && record.network.is_some() && record.pool_address.is_some()
-            })
-            .or_else(|| self.records.iter().find(|record| record.symbol == symbol))
+    pub fn record_for_choice(&self, symbol: &str) -> Option<&SymbolMetadata> {
+        self.records.iter().find(|record| record.symbol == symbol)
     }
 }
 
@@ -240,17 +194,10 @@ pub async fn run_catalog_worker(
                                 previous.symbols != next.symbols || previous.records != next.records
                             });
                             if changed || recovered {
-                                let pool_count = next
-                                    .records
-                                    .iter()
-                                    .filter(|record| {
-                                        record.network.is_some() && record.pool_address.is_some()
-                                    })
-                                    .count();
                                 logger.info(
                                     None,
                                     format!(
-                                        "Catalog {source} loaded: {} symbols, {pool_count} with pool",
+                                        "Catalog {source} loaded: {} symbols",
                                         next.symbols.len()
                                     ),
                                 );
@@ -343,6 +290,9 @@ fn parse_symbols_catalog(body: &str) -> Result<BTreeMap<String, SourceCatalog>, 
 
     let mut catalogs = BTreeMap::new();
     for (source, source_payload) in sources {
+        if !matches!(source.as_str(), "binance-futures" | "binance-spot") {
+            return Err(format!("unsupported catalog source: {source}"));
+        }
         let response = parse_symbols_response(&source_payload.to_string(), source)
             .map_err(|error| format!("invalid {source} catalog: {error}"))?;
         let response_payload = Arc::new(source_payload.clone());
@@ -386,7 +336,7 @@ mod tests {
         CatalogLoadStatus, CatalogStatus, SymbolCatalog, parse_symbols_catalog,
         parse_symbols_response,
     };
-    use std::{collections::BTreeMap, sync::Arc};
+    use std::collections::BTreeMap;
 
     use serde_json::json;
 
@@ -408,7 +358,7 @@ mod tests {
     #[test]
     fn rejects_a_catalog_for_an_unsupported_source() {
         let error = parse_symbols_response(
-            r#"{"source":"coingecko","count":1,"symbols":["btc"]}"#,
+            r#"{"source":"other","count":1,"symbols":["btc"]}"#,
             "binance-futures",
         )
         .unwrap_err();
@@ -423,7 +373,6 @@ mod tests {
         assert_eq!(catalog.load_status, CatalogLoadStatus::Loading);
         assert!(catalog.sources.is_empty());
         assert!(catalog.for_source("binance-futures").is_none());
-        assert!(catalog.for_source("coingecko").is_none());
         assert_eq!(
             catalog.status_for_source("binance-futures"),
             CatalogStatus::Loading
@@ -448,15 +397,13 @@ mod tests {
         let catalogs = parse_symbols_catalog(
             r#"{
                 "binance-futures":{"source":"binance-futures","count":1,"symbols":["BTCUSDT"]},
-                "binance-spot":{"source":"binance-spot","count":1,"symbols":["BTCUSDC"]},
-                "coingecko":{"source":"coingecko","count":1,"symbols":["btc"]}
+                "binance-spot":{"source":"binance-spot","count":1,"symbols":["BTCUSDC"]}
             }"#,
         )
         .unwrap();
 
         assert_eq!(catalogs["binance-futures"].symbols.as_ref(), ["BTCUSDT"]);
         assert_eq!(catalogs["binance-spot"].symbols.as_ref(), ["BTCUSDC"]);
-        assert_eq!(catalogs["coingecko"].symbols.as_ref(), ["btc"]);
     }
 
     #[test]
@@ -470,116 +417,35 @@ mod tests {
     }
 
     #[test]
-    fn parses_coingecko_catalog_as_an_independent_source() {
-        let symbols = parse_symbols_response(
-            r#"{"source":"coingecko","count":3,"symbols":["WETHUSDC","BTCUSDC","WETHUSDC"]}"#,
-            "coingecko",
-        )
-        .unwrap();
+    fn rejects_aggregate_catalogs_from_unsupported_sources() {
+        let error =
+            parse_symbols_catalog(r#"{"other":{"source":"other","count":1,"symbols":["ABC"]}}"#)
+                .unwrap_err();
 
-        assert_eq!(symbols.symbols, ["WETHUSDC", "BTCUSDC", "WETHUSDC"]);
+        assert!(error.contains("unsupported catalog source"));
     }
 
     #[test]
-    fn preserves_symbols_exactly_as_returned_by_the_service() {
+    fn preserves_symbol_metadata_for_later_market_requests() {
         let response = parse_symbols_response(
-            r#"{"source":"coingecko","count":1,"symbols":["FIGR_HELOC"]}"#,
-            "coingecko",
-        )
-        .unwrap();
-
-        assert_eq!(response.symbols, ["FIGR_HELOC"]);
-    }
-
-    #[test]
-    fn parses_coingecko_pool_metadata_for_later_market_requests() {
-        let response = parse_symbols_response(
-            r#"{"source":"coingecko","count":1,"symbols":["WETHUSDC"],"records":[{"rank":1,"symbol":"WETHUSDC","market_cap":123.5,"provider_id":"wrapped-ether","network":"eth","pool_address":"0x1234","source_data":{"coingecko_market":{"current_price":1.5},"coingecko_pools":{"data":[{"id":"eth_0x1234"}]}},"provider_metadata":{"future_field":true}}],"requested_top_n":100,"updated_at":"2026-12-02T00:00:00+00:00","service_metadata":{"version":1}}"#,
-            "coingecko",
+            r#"{"source":"binance-spot","count":1,"symbols":["BTCUSDT"],"records":[{"rank":1,"symbol":"BTCUSDT","price_tick_size":"0.01","source_data":{"feed":{"volume":"123"}},"future_field":true}],"updated_at":"2026-12-02T00:00:00+00:00","service_metadata":{"version":1}}"#,
+            "binance-spot",
         )
         .unwrap();
 
         assert_eq!(response.records.len(), 1);
-        assert_eq!(
-            response.records[0].provider_id.as_deref(),
-            Some("wrapped-ether")
-        );
-        assert_eq!(response.records[0].network.as_deref(), Some("eth"));
-        assert_eq!(response.records[0].pool_address.as_deref(), Some("0x1234"));
         assert_eq!(response.records[0].rank, Some(1));
-        assert_eq!(response.records[0].market_cap, Some(123.5));
+        assert_eq!(response.records[0].price_tick_size.as_deref(), Some("0.01"));
         assert_eq!(
             response.records[0].source_data,
-            Some(json!({
-                "coingecko_market": {"current_price": 1.5},
-                "coingecko_pools": {"data": [{"id": "eth_0x1234"}]}
-            }))
+            Some(json!({"feed": {"volume": "123"}}))
         );
         assert_eq!(
-            response.records[0].raw_payload.as_ref().unwrap()["provider_metadata"],
-            json!({"future_field": true})
-        );
-        assert_eq!(
-            response.payload["records"][0]["source_data"],
-            response.records[0].source_data.clone().unwrap()
-        );
-        assert_eq!(
-            response.payload["records"][0]["provider_metadata"],
-            json!({"future_field": true})
+            response.records[0].raw_payload.as_ref().unwrap()["future_field"],
+            true
         );
         assert_eq!(response.payload["service_metadata"], json!({"version": 1}));
         assert_eq!(response.payload["count"], 1);
-        assert_eq!(response.payload["requested_top_n"], 100);
         assert_eq!(response.payload["updated_at"], "2026-12-02T00:00:00+00:00");
-    }
-
-    #[test]
-    fn duplicate_tickers_are_labeled_and_selected_by_provider_id() {
-        let catalog = super::SourceCatalog::ready(
-            vec!["DUP".to_owned(), "DUP".to_owned()].into(),
-            vec![
-                super::SymbolMetadata {
-                    rank: Some(1),
-                    symbol: "DUP".to_owned(),
-                    market_cap: None,
-                    provider_id: Some("first-coin".to_owned()),
-                    network: None,
-                    pool_address: None,
-                    source_data: None,
-                    price_tick_size: None,
-                    raw_payload: None,
-                },
-                super::SymbolMetadata {
-                    rank: Some(2),
-                    symbol: "DUP".to_owned(),
-                    market_cap: None,
-                    provider_id: Some("second-coin".to_owned()),
-                    network: Some("eth".to_owned()),
-                    pool_address: Some("0x1234".to_owned()),
-                    source_data: None,
-                    price_tick_size: None,
-                    raw_payload: None,
-                },
-            ]
-            .into(),
-            Arc::new(json!({})),
-        );
-
-        let choices = catalog.choices();
-        assert_eq!(choices.len(), 2);
-        assert_eq!(catalog.choice_label(&choices[0]), "DUP · first-coin");
-        assert_eq!(catalog.choice_label(&choices[1]), "DUP · second-coin");
-        assert_eq!(
-            catalog
-                .record_for_choice("DUP", Some("first-coin"))
-                .and_then(|record| record.provider_id.as_deref()),
-            Some("first-coin")
-        );
-        assert_eq!(
-            catalog
-                .record_for_choice("DUP", Some("second-coin"))
-                .and_then(|record| record.provider_id.as_deref()),
-            Some("second-coin")
-        );
     }
 }

@@ -1,14 +1,11 @@
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
 use std::{
     collections::HashMap,
     env, fs,
     net::{IpAddr, SocketAddr},
     path::Path,
-    sync::Arc,
     time::Duration,
 };
-use tokio::{sync::Mutex, time::Instant};
 
 const PROJECT_ENV_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.env");
 const LOCAL_ENV_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.env");
@@ -22,37 +19,6 @@ pub struct Config {
     pub rest_poll_interval: Duration,
     pub log_level: String,
     pub twelve_data_api_key: Option<String>,
-    pub coingecko: Option<CoinGeckoConfig>,
-}
-
-#[derive(Clone, Copy)]
-pub enum CoinGeckoApiPlan {
-    Demo,
-    Pro,
-}
-
-#[derive(Clone)]
-pub struct CoinGeckoConfig {
-    pub api_key: String,
-    pub api_plan: CoinGeckoApiPlan,
-    pub pools: HashMap<String, CoinGeckoPool>,
-    pub poll_interval: Duration,
-    pub request_gate: Arc<Mutex<Option<Instant>>>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct CoinGeckoPool {
-    pub network: String,
-    pub pool_address: String,
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub provider_id: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub enum CoinGeckoTarget {
-    Pool(CoinGeckoPool),
-    CoinId(String),
 }
 
 impl Config {
@@ -85,114 +51,6 @@ impl Config {
             "FEED_TWELVEDATA_API_KEY",
             &local_env,
         )?;
-        let cg_api_key = optional_value(
-            "MARKET_COINGECKO_API_KEY",
-            "FEED_COINGECKO_API_KEY",
-            &local_env,
-        )?;
-        let cg_pools = env_value("MARKET_COINGECKO_POOLS", "", &local_env)?;
-        let cg_pools = (!cg_pools.trim().is_empty()).then_some(cg_pools);
-        let cg_network = optional_value(
-            "MARKET_COINGECKO_NETWORK",
-            "FEED_COINGECKO_NETWORK",
-            &local_env,
-        )?;
-        let cg_pool = optional_value(
-            "MARKET_COINGECKO_POOL_ADDRESS",
-            "FEED_COINGECKO_POOL_ADDRESS",
-            &local_env,
-        )?;
-        let cg_symbol =
-            env_value_with_legacy("MARKET_COINGECKO_SYMBOL", "FEED_SYMBOL", "", &local_env)?;
-        let coingecko = match cg_api_key {
-            Some(api_key) => {
-                let plan = env_value_with_legacy(
-                    "MARKET_COINGECKO_API_PLAN",
-                    "FEED_COINGECKO_API_PLAN",
-                    "demo",
-                    &local_env,
-                )?
-                .trim()
-                .to_ascii_lowercase();
-                let api_plan = match plan.as_str() {
-                    "demo" => CoinGeckoApiPlan::Demo,
-                    "pro" => CoinGeckoApiPlan::Pro,
-                    _ => bail!("MARKET_COINGECKO_API_PLAN must be demo or pro"),
-                };
-                let mut pools = match cg_pools.as_deref() {
-                    Some(pools) => serde_json::from_str::<HashMap<String, CoinGeckoPool>>(pools)
-                        .context(
-                            "MARKET_COINGECKO_POOLS must map symbols to network/pool objects",
-                        )?,
-                    None => HashMap::new(),
-                };
-                ensure!(
-                    cg_network.is_some() == cg_pool.is_some(),
-                    "MARKET_COINGECKO_NETWORK and MARKET_COINGECKO_POOL_ADDRESS must be configured together"
-                );
-                if let (Some(network), Some(pool_address)) = (cg_network, cg_pool) {
-                    let symbol = cg_symbol.trim().to_owned();
-                    ensure!(
-                        !symbol.is_empty(),
-                        "MARKET_COINGECKO_SYMBOL is required with NETWORK and POOL_ADDRESS"
-                    );
-                    pools.insert(
-                        symbol,
-                        CoinGeckoPool {
-                            network: network.trim().to_ascii_lowercase(),
-                            pool_address: pool_address.trim().to_string(),
-                            provider_id: None,
-                        },
-                    );
-                }
-                for (symbol, pool) in &pools {
-                    let symbol = symbol.trim();
-                    ensure!(
-                        (2..=30).contains(&symbol.len())
-                            && symbol.bytes().all(|byte| {
-                                byte.is_ascii_alphabetic()
-                                    || byte.is_ascii_digit()
-                                    || matches!(byte, b'/' | b'.' | b'-' | b'_')
-                            }),
-                        "MARKET_COINGECKO_POOLS contains an invalid symbol"
-                    );
-                    ensure!(
-                        !pool.network.is_empty()
-                            && pool.network.bytes().all(|byte| {
-                                byte.is_ascii_lowercase()
-                                    || byte.is_ascii_digit()
-                                    || matches!(byte, b'-' | b'_')
-                            }),
-                        "CoinGecko pool network must be a lowercase network ID"
-                    );
-                    ensure!(
-                        (2..=128).contains(&pool.pool_address.len())
-                            && pool.pool_address.bytes().all(|byte| {
-                                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
-                            }),
-                        "CoinGecko pool address must be valid"
-                    );
-                }
-                let pools = pools
-                    .into_iter()
-                    .map(|(symbol, pool)| (symbol.trim().to_owned(), pool))
-                    .collect();
-                let poll_interval = seconds("MARKET_COINGECKO_POLL_INTERVAL", "10", &local_env)?;
-                ensure!(
-                    poll_interval >= Duration::from_secs(5),
-                    "MARKET_COINGECKO_POLL_INTERVAL must be at least 5 seconds"
-                );
-                Some(CoinGeckoConfig {
-                    api_key,
-                    api_plan,
-                    pools,
-                    poll_interval,
-                    request_gate: Arc::new(Mutex::new(None)),
-                })
-            }
-            None => None,
-        };
-
         Ok(Self {
             address: SocketAddr::new(host, port),
             rest_timeout,
@@ -200,7 +58,6 @@ impl Config {
             rest_poll_interval,
             log_level,
             twelve_data_api_key,
-            coingecko,
         })
     }
 }
@@ -335,13 +192,13 @@ mod tests {
             r#"
 # local market settings
 MARKET_STATUS_PORT=8789 # HTTP and WebSocket
-export MARKET_COINGECKO_API_PLAN='demo'
-MARKET_COINGECKO_POOL_ADDRESS="pool address"
+export MARKET_LOG_LEVEL='debug'
+MARKET_TWELVEDATA_API_KEY="test key"
 "#,
         )
         .unwrap();
         assert_eq!(values["MARKET_STATUS_PORT"], "8789");
-        assert_eq!(values["MARKET_COINGECKO_API_PLAN"], "demo");
-        assert_eq!(values["MARKET_COINGECKO_POOL_ADDRESS"], "pool address");
+        assert_eq!(values["MARKET_LOG_LEVEL"], "debug");
+        assert_eq!(values["MARKET_TWELVEDATA_API_KEY"], "test key");
     }
 }

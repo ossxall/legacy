@@ -64,7 +64,6 @@ fn choices_for_source(source: &str, catalog: &SymbolCatalog) -> Vec<SymbolChoice
             .iter()
             .map(|symbol| SymbolChoice {
                 symbol: (*symbol).to_owned(),
-                provider_id: None,
             })
             .collect(),
         _ => catalog
@@ -81,8 +80,8 @@ fn choice_label(source: &str, catalog: &SymbolCatalog, choice: &SymbolChoice) ->
         .unwrap_or_else(|| choice.symbol.clone())
 }
 
-fn choice_matches(choice: &SymbolChoice, symbol: &str, provider_id: Option<&str>) -> bool {
-    choice.symbol == symbol && choice.provider_id.as_deref() == provider_id
+fn choice_matches(choice: &SymbolChoice, symbol: &str) -> bool {
+    choice.symbol == symbol
 }
 
 fn contains_ascii_case_insensitive(value: &str, query: &str) -> bool {
@@ -93,18 +92,13 @@ fn contains_ascii_case_insensitive(value: &str, query: &str) -> bool {
             .any(|candidate| candidate.eq_ignore_ascii_case(query.as_bytes()))
 }
 
-fn catalog_status_message(source: &str, status: CatalogStatus) -> &'static str {
-    match (source, status) {
-        ("coingecko", CatalogStatus::Loading) => "Querying CoinGecko catalog…",
-        ("coingecko", CatalogStatus::Ready) => "CoinGecko catalog available",
-        ("coingecko", CatalogStatus::Empty) => {
-            "CoinGecko catalog is empty; check the symbols service"
-        }
-        (_, CatalogStatus::Loading) => "Querying Binance catalog…",
-        (_, CatalogStatus::Ready) => "Binance catalog available",
-        (_, CatalogStatus::Stale) => "No connection; using the last loaded catalog",
-        (_, CatalogStatus::Empty) => "The symbols catalog is empty",
-        (_, CatalogStatus::Unavailable) => "Catalog unavailable; check UI_SYMBOLS_URL and symbols",
+fn catalog_status_message(_source: &str, status: CatalogStatus) -> &'static str {
+    match status {
+        CatalogStatus::Loading => "Querying Binance catalog…",
+        CatalogStatus::Ready => "Binance catalog available",
+        CatalogStatus::Stale => "No connection; using the last loaded catalog",
+        CatalogStatus::Empty => "The symbols catalog is empty",
+        CatalogStatus::Unavailable => "Catalog unavailable; check UI_SYMBOLS_URL and symbols",
     }
 }
 
@@ -112,7 +106,6 @@ fn source_label(source: &str) -> String {
     match source {
         "binance-futures" => "Binance Futures".to_owned(),
         "binance-spot" => "Binance Spot".to_owned(),
-        "coingecko" => "CoinGecko".to_owned(),
         "twelvedata" => TWELVEDATA_SOURCE.0.to_owned(),
         _ => source.to_owned(),
     }
@@ -120,11 +113,7 @@ fn source_label(source: &str) -> String {
 
 fn source_options(catalog: &SymbolCatalog) -> Vec<(String, String)> {
     let sources = if catalog.load_status == CatalogLoadStatus::Loading {
-        vec![
-            "binance-futures".to_owned(),
-            "binance-spot".to_owned(),
-            "coingecko".to_owned(),
-        ]
+        vec!["binance-futures".to_owned(), "binance-spot".to_owned()]
     } else {
         catalog.source_ids().map(str::to_owned).collect()
     };
@@ -133,7 +122,7 @@ fn source_options(catalog: &SymbolCatalog) -> Vec<(String, String)> {
         .filter_map(|source| {
             let label = match source.as_str() {
                 // These are the catalog sources with a matching live feed.
-                "binance-futures" | "binance-spot" | "coingecko" => source_label(&source),
+                "binance-futures" | "binance-spot" => source_label(&source),
                 _ => return None,
             };
             Some((label, source))
@@ -150,26 +139,15 @@ fn feed_key_from_catalog(
     catalog: &SymbolCatalog,
     source: String,
     symbol: String,
-    provider_id: Option<String>,
     timeframe: String,
 ) -> FeedKey {
-    let metadata = catalog.for_source(&source).and_then(|source_catalog| {
-        source_catalog.record_for_choice(&symbol, provider_id.as_deref())
-    });
-    let provider_id = if source == "coingecko" {
-        metadata
-            .and_then(|record| record.provider_id.clone())
-            .or(provider_id)
-    } else {
-        None
-    };
+    let metadata = catalog
+        .for_source(&source)
+        .and_then(|source_catalog| source_catalog.record_for_choice(&symbol));
     FeedKey {
         source,
         symbol,
         timeframe,
-        provider_id,
-        network: metadata.and_then(|record| record.network.clone()),
-        pool_address: metadata.and_then(|record| record.pool_address.clone()),
         symbol_metadata: metadata
             .and_then(|record| record.raw_payload.as_ref())
             .map(serde_json::Value::to_string),
@@ -180,11 +158,10 @@ fn price_tick_size_from_catalog(
     catalog: &SymbolCatalog,
     source: &str,
     symbol: &str,
-    provider_id: Option<&str>,
 ) -> Option<String> {
     catalog
         .for_source(source)?
-        .record_for_choice(symbol, provider_id)?
+        .record_for_choice(symbol)?
         .price_tick_size
         .clone()
 }
@@ -208,7 +185,6 @@ pub struct ChartApp {
     initial_setup_open: bool,
     initial_source: String,
     initial_symbol: String,
-    initial_provider_id: Option<String>,
     initial_symbol_filter: String,
     add_symbol_filter: String,
     initial_timeframe: String,
@@ -251,7 +227,6 @@ impl ChartApp {
             initial_setup_open: true,
             initial_source: "binance-futures".to_string(),
             initial_symbol: config.symbol,
-            initial_provider_id: None,
             initial_symbol_filter: String::new(),
             add_symbol_filter: String::new(),
             initial_timeframe: "1m".to_string(),
@@ -274,7 +249,6 @@ impl ChartApp {
         {
             let previous_source = std::mem::replace(&mut self.initial_source, source.clone());
             self.initial_symbol.clear();
-            self.initial_provider_id = None;
             self.initial_symbol_filter.clear();
             self.logger.info(
                 None,
@@ -288,37 +262,20 @@ impl ChartApp {
             return;
         }
 
-        if choices.iter().any(|choice| {
-            choice_matches(
-                choice,
-                &self.initial_symbol,
-                self.initial_provider_id.as_deref(),
-            )
-        }) {
-            return;
-        }
-
-        if self.initial_provider_id.is_none()
-            && let Some(choice) = choices
-                .iter()
-                .find(|choice| choice.symbol == self.initial_symbol)
+        if choices
+            .iter()
+            .any(|choice| choice_matches(choice, &self.initial_symbol))
         {
-            self.initial_provider_id = choice.provider_id.clone();
             return;
         }
 
         if let Some(choice) = choices.first() {
             let previous = std::mem::replace(&mut self.initial_symbol, choice.symbol.clone());
-            let previous_provider =
-                std::mem::replace(&mut self.initial_provider_id, choice.provider_id.clone());
             self.logger.info(
                 None,
                 format!(
-                    "Initial symbol {previous} ({}) is not in the {} catalog; selected {} ({})",
-                    previous_provider.as_deref().unwrap_or("without provider_id"),
-                    self.initial_source,
-                    choice.symbol,
-                    choice.provider_id.as_deref().unwrap_or("without provider_id")
+                    "Initial symbol {previous} is not in the {} catalog; selected {}",
+                    self.initial_source, choice.symbol
                 ),
             );
         }
@@ -402,7 +359,6 @@ impl ChartApp {
                                                             add_tab = Some((
                                                                 source.clone(),
                                                                 choice.symbol.clone(),
-                                                                choice.provider_id.clone(),
                                                                 timeframe.to_string(),
                                                             ));
                                                             ui.close();
@@ -442,7 +398,6 @@ impl ChartApp {
                                     ui.spacing_mut().item_spacing.x = 3.0;
                                     let tab_choice = SymbolChoice {
                                         symbol: tab.key.symbol.clone(),
-                                        provider_id: tab.key.provider_id.clone(),
                                     };
                                     let display_symbol =
                                         choice_label(&tab.key.source, &symbol_catalog, &tab_choice);
@@ -491,38 +446,26 @@ impl ChartApp {
 
         if let Some(index) = close_tab {
             self.close_tab(index);
-        } else if let Some((source, symbol, provider_id, timeframe)) = add_tab {
+        } else if let Some((source, symbol, timeframe)) = add_tab {
             if let Some(index) = self.tabs.iter().position(|tab| {
                 tab.key.source == source
                     && tab.key.symbol == symbol
-                    && tab.key.provider_id == provider_id
                     && tab.key.timeframe == timeframe
             }) {
                 self.activate_tab(index);
             } else {
-                self.open_tab(source, symbol, provider_id, timeframe);
+                self.open_tab(source, symbol, timeframe);
             }
         } else if let Some(index) = activate_tab {
             self.activate_tab(index);
         }
     }
 
-    fn open_tab(
-        &mut self,
-        source: String,
-        symbol: String,
-        provider_id: Option<String>,
-        timeframe: String,
-    ) {
+    fn open_tab(&mut self, source: String, symbol: String, timeframe: String) {
         let feed_id = self.next_feed_id;
         self.next_feed_id += 1;
-        let price_tick_size = price_tick_size_from_catalog(
-            &self.symbol_catalog,
-            &source,
-            &symbol,
-            provider_id.as_deref(),
-        );
-        let key = self.make_feed_key(source, symbol, provider_id, timeframe);
+        let price_tick_size = price_tick_size_from_catalog(&self.symbol_catalog, &source, &symbol);
+        let key = self.make_feed_key(source, symbol, timeframe);
         let chart_layout = ChartKind::DEFAULT
             .into_iter()
             .map(|kind| self.new_chart(kind))
@@ -581,16 +524,6 @@ impl ChartApp {
             Some(feed_label(&key)),
             "Tab opened; requesting history and live subscription",
         );
-        if key.source == "coingecko"
-            && let (Some(network), Some(pool_address)) = (&key.network, &key.pool_address)
-        {
-            self.logger.info(
-                Some(feed_label(&key)),
-                format!(
-                    "CoinGecko pool {network}:{pool_address} associated with the source-symbol for history and live"
-                ),
-            );
-        }
         self.tabs.push(ChartTab {
             feed_id,
             key,
@@ -611,14 +544,8 @@ impl ChartApp {
         self.activate_tab(self.tabs.len() - 1);
     }
 
-    fn make_feed_key(
-        &self,
-        source: String,
-        symbol: String,
-        provider_id: Option<String>,
-        timeframe: String,
-    ) -> FeedKey {
-        feed_key_from_catalog(&self.symbol_catalog, source, symbol, provider_id, timeframe)
+    fn make_feed_key(&self, source: String, symbol: String, timeframe: String) -> FeedKey {
+        feed_key_from_catalog(&self.symbol_catalog, source, symbol, timeframe)
     }
 
     fn new_chart(&mut self, kind: ChartKind) -> Chart {
@@ -984,10 +911,8 @@ impl ChartApp {
             if source_changed {
                 if let Some(choice) = choices.first() {
                     self.initial_symbol = choice.symbol.clone();
-                    self.initial_provider_id = choice.provider_id.clone();
                 } else {
                     self.initial_symbol.clear();
-                    self.initial_provider_id = None;
                 }
                 self.initial_symbol_filter.clear();
             }
@@ -995,13 +920,7 @@ impl ChartApp {
             let source_catalog_status = symbol_catalog.status_for_source(&self.initial_source);
             let selected_symbol_text = choices
                 .iter()
-                .find(|choice| {
-                    choice_matches(
-                        choice,
-                        &self.initial_symbol,
-                        self.initial_provider_id.as_deref(),
-                    )
-                })
+                .find(|choice| choice_matches(choice, &self.initial_symbol))
                 .map(|choice| choice_label(&self.initial_source, &symbol_catalog, choice))
                 .unwrap_or_else(|| {
                     if self.initial_symbol.is_empty() && self.initial_source != "twelvedata" {
@@ -1032,16 +951,11 @@ impl ChartApp {
                                     query,
                                 )
                             }) {
-                                let is_selected = choice_matches(
-                                    choice,
-                                    &self.initial_symbol,
-                                    self.initial_provider_id.as_deref(),
-                                );
+                                let is_selected = choice_matches(choice, &self.initial_symbol);
                                 let label =
                                     choice_label(&self.initial_source, &symbol_catalog, choice);
                                 if ui.selectable_label(is_selected, label).clicked() {
                                     self.initial_symbol = choice.symbol.clone();
-                                    self.initial_provider_id = choice.provider_id.clone();
                                     ui.close();
                                 }
                             }
@@ -1077,13 +991,9 @@ impl ChartApp {
                     || (matches!(
                         source_catalog_status,
                         CatalogStatus::Ready | CatalogStatus::Stale
-                    ) && choices.iter().any(|choice| {
-                        choice_matches(
-                            choice,
-                            &self.initial_symbol,
-                            self.initial_provider_id.as_deref(),
-                        )
-                    })));
+                    ) && choices
+                        .iter()
+                        .any(|choice| choice_matches(choice, &self.initial_symbol))));
             if ui
                 .add_enabled(can_load, egui::Button::new("Load chart"))
                 .clicked()
@@ -1091,25 +1001,17 @@ impl ChartApp {
                 selected_market = Some((
                     self.initial_source.clone(),
                     self.initial_symbol.clone(),
-                    self.initial_provider_id.clone(),
                     self.initial_timeframe.clone(),
                 ));
             }
         });
 
-        if let Some((source, symbol, provider_id, timeframe)) = selected_market {
-            let key = self.make_feed_key(
-                source.clone(),
-                symbol.clone(),
-                provider_id.clone(),
-                timeframe.clone(),
-            );
+        if let Some((source, symbol, timeframe)) = selected_market {
+            let key = self.make_feed_key(source.clone(), symbol.clone(), timeframe.clone());
             self.initial_setup_open = false;
-            self.logger.info(
-                Some(feed_label(&key)),
-                "Initial market selection confirmed",
-            );
-            self.open_tab(source, symbol, provider_id, timeframe);
+            self.logger
+                .info(Some(feed_label(&key)), "Initial market selection confirmed");
+            self.open_tab(source, symbol, timeframe);
         }
     }
 
@@ -1550,14 +1452,6 @@ impl eframe::App for ChartApp {
 }
 
 fn feed_label(key: &FeedKey) -> String {
-    if key.source == "coingecko"
-        && let Some(provider_id) = &key.provider_id
-    {
-        return format!(
-            "{}/{}/{} [{}]",
-            key.source, key.symbol, key.timeframe, provider_id
-        );
-    }
     format!("{}/{}/{}", key.source, key.symbol, key.timeframe)
 }
 
@@ -1764,10 +1658,7 @@ mod tests {
         chart_layout.iter().map(|chart| chart.id).collect()
     }
 
-    fn catalog_with(
-        binance_futures: SourceCatalog,
-        coingecko: SourceCatalog,
-    ) -> SymbolCatalog {
+    fn catalog_with(binance_futures: SourceCatalog) -> SymbolCatalog {
         SymbolCatalog {
             load_status: CatalogLoadStatus::Ready,
             sources: [
@@ -1781,7 +1672,6 @@ mod tests {
                         response_payload: None,
                     },
                 ),
-                ("coingecko".to_owned(), coingecko),
             ]
             .into(),
         }
@@ -1789,37 +1679,25 @@ mod tests {
 
     #[test]
     fn symbol_choices_match_the_binance_ohlcv_feed() {
-        let catalog = catalog_with(
-            SourceCatalog {
-                status: CatalogStatus::Ready,
-                symbols: vec![
-                    "BTCUSDT".to_owned(),
-                    "ETHUSDT".to_owned(),
-                    "ADAUSDT".to_owned(),
-                    "SOLUSDT".to_owned(),
-                ]
-                .into(),
-                records: vec![SymbolMetadata {
-                    rank: Some(1),
-                    symbol: "BTCUSDT".to_owned(),
-                    market_cap: None,
-                    provider_id: None,
-                    network: None,
-                    pool_address: None,
-                    source_data: None,
-                    price_tick_size: Some("0.05000000".to_owned()),
-                    raw_payload: None,
-                }]
-                .into(),
-                response_payload: None,
-            },
-            SourceCatalog {
-                status: CatalogStatus::Loading,
-                symbols: Vec::<String>::new().into(),
-                records: Vec::new().into(),
-                response_payload: None,
-            },
-        );
+        let catalog = catalog_with(SourceCatalog {
+            status: CatalogStatus::Ready,
+            symbols: vec![
+                "BTCUSDT".to_owned(),
+                "ETHUSDT".to_owned(),
+                "ADAUSDT".to_owned(),
+                "SOLUSDT".to_owned(),
+            ]
+            .into(),
+            records: vec![SymbolMetadata {
+                rank: Some(1),
+                symbol: "BTCUSDT".to_owned(),
+                source_data: None,
+                price_tick_size: Some("0.05000000".to_owned()),
+                raw_payload: None,
+            }]
+            .into(),
+            response_payload: None,
+        });
         assert_eq!(
             choices_for_source("binance-futures", &catalog)
                 .iter()
@@ -1834,20 +1712,13 @@ mod tests {
                 &catalog,
                 "binance-futures".to_owned(),
                 "BTCUSDT".to_owned(),
-                None,
                 "1m".to_owned(),
             )
             .source,
             "binance-futures"
         );
         assert_eq!(
-            price_tick_size_from_catalog(
-                &catalog,
-                "binance-futures",
-                "BTCUSDT",
-                None,
-            )
-            .as_deref(),
+            price_tick_size_from_catalog(&catalog, "binance-futures", "BTCUSDT").as_deref(),
             Some("0.05000000")
         );
         assert_eq!(
@@ -1855,7 +1726,6 @@ mod tests {
                 &catalog,
                 "binance-spot".to_owned(),
                 "BTCUSDT".to_owned(),
-                None,
                 "1m".to_owned(),
             )
             .source,
@@ -1866,7 +1736,6 @@ mod tests {
             vec![
                 ("Binance Futures".to_owned(), "binance-futures".to_owned()),
                 ("Binance Spot".to_owned(), "binance-spot".to_owned()),
-                ("CoinGecko".to_owned(), "coingecko".to_owned()),
                 ("Twelve Data".to_owned(), "twelvedata".to_owned()),
             ]
         );
@@ -1874,20 +1743,12 @@ mod tests {
 
     #[test]
     fn spot_catalog_choices_use_the_spot_feed_source() {
-        let mut catalog = catalog_with(
-            SourceCatalog {
-                status: CatalogStatus::Loading,
-                symbols: Vec::<String>::new().into(),
-                records: Vec::new().into(),
-                response_payload: None,
-            },
-            SourceCatalog {
-                status: CatalogStatus::Loading,
-                symbols: Vec::<String>::new().into(),
-                records: Vec::new().into(),
-                response_payload: None,
-            },
-        );
+        let mut catalog = catalog_with(SourceCatalog {
+            status: CatalogStatus::Loading,
+            symbols: Vec::<String>::new().into(),
+            records: Vec::new().into(),
+            response_payload: None,
+        });
         catalog.sources.insert(
             "binance-spot".to_owned(),
             SourceCatalog {
@@ -1896,10 +1757,6 @@ mod tests {
                 records: vec![SymbolMetadata {
                     rank: Some(1),
                     symbol: "BTCUSDT".to_owned(),
-                    market_cap: Some(100.0),
-                    provider_id: Some("bitcoin".to_owned()),
-                    network: None,
-                    pool_address: None,
                     source_data: None,
                     price_tick_size: None,
                     raw_payload: None,
@@ -1921,22 +1778,10 @@ mod tests {
                 &catalog,
                 "binance-spot".to_owned(),
                 "BTCUSDT".to_owned(),
-                Some("bitcoin".to_owned()),
                 "1m".to_owned(),
             )
             .source,
             "binance-spot"
-        );
-        assert!(
-            feed_key_from_catalog(
-                &catalog,
-                "binance-spot".to_owned(),
-                "BTCUSDT".to_owned(),
-                Some("bitcoin".to_owned()),
-                "1m".to_owned(),
-            )
-            .provider_id
-            .is_none()
         );
     }
 
@@ -1953,162 +1798,44 @@ mod tests {
     }
 
     #[test]
-    fn symbol_choices_match_the_coingecko_catalog() {
-        let symbol_payload = serde_json::json!({
+    fn catalog_symbols_keep_the_service_value_and_forward_metadata() {
+        let payload = serde_json::json!({
             "rank": 1,
-            "symbol": "WETHUSDC",
-            "market_cap": 123.5,
-            "provider_id": "wrapped-ether",
-            "network": "eth",
-            "pool_address": "0x1234",
-            "source_data": {"coingecko_market": {"current_price": 1.5}},
+            "symbol": "BTCUSDT",
+            "source_data": {"feed": {"volume": "123"}},
+            "price_tick_size": "0.01",
         });
-        let catalog = catalog_with(
-            SourceCatalog {
-                status: CatalogStatus::Loading,
-                symbols: Vec::<String>::new().into(),
-                records: Vec::new().into(),
-                response_payload: None,
-            },
-            SourceCatalog {
-                status: CatalogStatus::Ready,
-                symbols: vec!["WETHUSDC".to_owned(), "BTCUSDC".to_owned()].into(),
-                records: vec![SymbolMetadata {
-                    rank: Some(1),
-                    symbol: "WETHUSDC".to_owned(),
-                    market_cap: Some(123.5),
-                    provider_id: Some("wrapped-ether".to_owned()),
-                    network: Some("eth".to_owned()),
-                    pool_address: Some("0x1234".to_owned()),
-                    source_data: None,
-                    price_tick_size: None,
-                    raw_payload: Some(symbol_payload.clone()),
-                }]
-                .into(),
-                response_payload: None,
-            },
-        );
+        let catalog = catalog_with(SourceCatalog {
+            status: CatalogStatus::Ready,
+            symbols: vec!["BTCUSDT".to_owned()].into(),
+            records: vec![SymbolMetadata {
+                rank: Some(1),
+                symbol: "BTCUSDT".to_owned(),
+                source_data: Some(serde_json::json!({"feed": {"volume": "123"}})),
+                price_tick_size: Some("0.01".to_owned()),
+                raw_payload: Some(payload.clone()),
+            }]
+            .into(),
+            response_payload: None,
+        });
+        let choice = choices_for_source("binance-futures", &catalog)[0].clone();
 
-        assert_eq!(
-            choices_for_source("coingecko", &catalog)
-                .iter()
-                .map(|choice| choice.symbol.as_str())
-                .collect::<Vec<_>>(),
-            vec!["WETHUSDC", "BTCUSDC"]
-        );
-        assert_eq!(source_label("coingecko"), "CoinGecko");
-
+        assert_eq!(choice.symbol, "BTCUSDT");
+        assert!(contains_ascii_case_insensitive(&choice.symbol, "btc"));
         let feed_key = feed_key_from_catalog(
             &catalog,
-            "coingecko".to_owned(),
-            "WETHUSDC".to_owned(),
-            Some("wrapped-ether".to_owned()),
+            "binance-futures".to_owned(),
+            choice.symbol,
             "1m".to_owned(),
         );
-        assert_eq!(feed_key.provider_id.as_deref(), Some("wrapped-ether"));
-        assert_eq!(feed_key.network.as_deref(), Some("eth"));
-        assert_eq!(feed_key.pool_address.as_deref(), Some("0x1234"));
-        assert_eq!(feed_key.symbol_metadata, Some(symbol_payload.to_string()));
-    }
-
-    #[test]
-    fn duplicate_ticker_feed_uses_the_selected_provider_metadata() {
-        let catalog = catalog_with(
-            SourceCatalog {
-                status: CatalogStatus::Loading,
-                symbols: Vec::<String>::new().into(),
-                records: Vec::new().into(),
-                response_payload: None,
-            },
-            SourceCatalog {
-                status: CatalogStatus::Ready,
-                symbols: vec!["DUP".to_owned(), "DUP".to_owned()].into(),
-                records: vec![
-                    SymbolMetadata {
-                        rank: Some(1),
-                        symbol: "DUP".to_owned(),
-                        market_cap: Some(20.0),
-                        provider_id: Some("first-coin".to_owned()),
-                        network: Some("eth".to_owned()),
-                        pool_address: Some("0xfirst".to_owned()),
-                        source_data: None,
-                        price_tick_size: None,
-                        raw_payload: Some(serde_json::json!({"provider_id": "first-coin"})),
-                    },
-                    SymbolMetadata {
-                        rank: Some(2),
-                        symbol: "DUP".to_owned(),
-                        market_cap: Some(10.0),
-                        provider_id: Some("second-coin".to_owned()),
-                        network: Some("base".to_owned()),
-                        pool_address: Some("0xsecond".to_owned()),
-                        source_data: None,
-                        price_tick_size: None,
-                        raw_payload: Some(serde_json::json!({"provider_id": "second-coin"})),
-                    },
-                ]
-                .into(),
-                response_payload: None,
-            },
-        );
-
-        let feed_key = feed_key_from_catalog(
-            &catalog,
-            "coingecko".to_owned(),
-            "DUP".to_owned(),
-            Some("second-coin".to_owned()),
-            "1m".to_owned(),
-        );
-
-        assert_eq!(feed_key.provider_id.as_deref(), Some("second-coin"));
-        assert_eq!(feed_key.network.as_deref(), Some("base"));
-        assert_eq!(feed_key.pool_address.as_deref(), Some("0xsecond"));
-        assert_eq!(
-            feed_key.symbol_metadata,
-            Some(r#"{"provider_id":"second-coin"}"#.to_owned())
-        );
-    }
-
-    #[test]
-    fn catalog_symbols_keep_the_service_value_and_filter_without_normalizing_it() {
-        let catalog = catalog_with(
-            SourceCatalog {
-                status: CatalogStatus::Loading,
-                symbols: Vec::<String>::new().into(),
-                records: Vec::new().into(),
-                response_payload: None,
-            },
-            SourceCatalog {
-                status: CatalogStatus::Ready,
-                symbols: vec!["FIGR_HELOC".to_owned()].into(),
-                records: Vec::new().into(),
-                response_payload: None,
-            },
-        );
-        let choice = choices_for_source("coingecko", &catalog)[0].clone();
-
-        assert_eq!(choice.symbol, "FIGR_HELOC");
-        assert!(contains_ascii_case_insensitive(&choice.symbol, "figr"));
-        assert_eq!(choice.symbol, "FIGR_HELOC");
-        assert_eq!(
-            feed_key_from_catalog(
-                &catalog,
-                "coingecko".to_owned(),
-                choice.symbol,
-                choice.provider_id,
-                "4h".to_owned(),
-            )
-            .symbol,
-            "FIGR_HELOC"
-        );
+        assert_eq!(feed_key.symbol, "BTCUSDT");
+        assert_eq!(feed_key.symbol_metadata, Some(payload.to_string()));
     }
 
     #[test]
     fn catalog_sources_have_no_static_symbol_fallback_when_empty() {
-        assert!(
-            choices_for_source("binance-futures", &SymbolCatalog::loading()).is_empty()
-        );
-        assert!(choices_for_source("coingecko", &SymbolCatalog::loading()).is_empty());
+        assert!(choices_for_source("binance-futures", &SymbolCatalog::loading()).is_empty());
+        assert!(choices_for_source("binance-spot", &SymbolCatalog::loading()).is_empty());
 
         let sources = source_options(&SymbolCatalog::loading());
         assert!(
@@ -2116,16 +1843,8 @@ mod tests {
                 .iter()
                 .any(|(_, source)| source == "binance-futures")
         );
-        assert!(sources.iter().any(|(_, source)| source == "coingecko"));
-    }
-
-    #[test]
-    fn empty_coingecko_catalog_points_to_the_symbols_service() {
-        assert!(catalog_status_message("coingecko", CatalogStatus::Empty).contains("symbols"));
-        assert!(
-            catalog_status_message("coingecko", CatalogStatus::Unavailable)
-                .contains("UI_SYMBOLS_URL")
-        );
+        assert!(sources.iter().any(|(_, source)| source == "binance-spot"));
+        assert!(sources.iter().any(|(_, source)| source == "twelvedata"));
     }
 
     #[test]
@@ -2133,8 +1852,11 @@ mod tests {
         let catalog = SymbolCatalog::loading();
 
         assert!(
-            catalog_status_message("coingecko", catalog.status_for_source("coingecko"))
-                .contains("Querying")
+            catalog_status_message(
+                "binance-futures",
+                catalog.status_for_source("binance-futures")
+            )
+            .contains("Querying")
         );
     }
 

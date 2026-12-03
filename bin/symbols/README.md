@@ -130,7 +130,7 @@ El archivo contiene dos tablas:
   refrescar un catálogo Binance no borra el otro. Las bases antiguas agregan
   automáticamente la columna de volumen; hasta refrescarse, sus volúmenes
   previos quedan como desconocidos (`0`). Los datos antiguos de `binance` se
-  migran a `binance-futures` y se eliminan las filas de la antigua fuente
-  CoinGecko.
+  migran a `binance-futures`; se descartan filas de fuentes que ya no están
+  admitidas.
 - `source_updates`: hora de última actualización, metadato de límite heredado
   (cero para las actualizaciones sin límite) y cantidad guardada para cada fuente.

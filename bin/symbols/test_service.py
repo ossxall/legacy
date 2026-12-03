@@ -360,7 +360,7 @@ class SymbolStoreTests(unittest.TestCase):
 
             self.assertEqual(store.get_symbols("binance-spot"), ["BTCUSDT"])
 
-    def test_old_schema_migrates_binance_rows_and_removes_coingecko_rows(self) -> None:
+    def test_old_schema_migrates_binance_rows_and_drops_unsupported_sources(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "symbols.db"
             with sqlite3.connect(database_path) as connection:
@@ -372,6 +372,8 @@ class SymbolStoreTests(unittest.TestCase):
                         symbol TEXT NOT NULL,
                         market_cap REAL NOT NULL,
                         provider_id TEXT NOT NULL,
+                        network TEXT,
+                        pool_address TEXT,
                         updated_at TEXT NOT NULL,
                         PRIMARY KEY (source, rank)
                     )
@@ -380,10 +382,11 @@ class SymbolStoreTests(unittest.TestCase):
                 connection.executemany(
                     """
                     INSERT INTO symbols
-                        (source, rank, symbol, market_cap, provider_id, updated_at)
-                    VALUES (?, 1, ?, 100.0, 'legacy', '2026-01-01')
+                        (source, rank, symbol, market_cap, provider_id, network,
+                         pool_address, updated_at)
+                    VALUES (?, 1, ?, 100.0, 'legacy', NULL, NULL, '2026-01-01')
                     """,
-                    [("binance", "BTCUSDT"), ("coingecko", "btc")],
+                    [("binance", "BTCUSDT"), ("legacy-provider", "btc")],
                 )
                 connection.execute(
                     """
@@ -397,14 +400,14 @@ class SymbolStoreTests(unittest.TestCase):
                 )
                 connection.executemany(
                     "INSERT INTO source_updates VALUES (?, 1, 1, '2026-01-01')",
-                    [("binance",), ("coingecko",)],
+                    [("binance",), ("legacy-provider",)],
                 )
 
             store = service.SymbolStore(database_path)
 
             self.assertEqual(store.get_symbols("binance-futures"), ["BTCUSDT"])
             self.assertEqual(store.get_symbols("binance-spot"), [])
-            self.assertEqual(store.get_symbols("coingecko"), [])
+            self.assertEqual(store.get_symbols("legacy-provider"), [])
             self.assertEqual(
                 store.get_snapshot("binance-futures")["records"][0]["quote_volume_24h"],
                 0.0,
@@ -415,7 +418,7 @@ class SymbolStoreTests(unittest.TestCase):
                 ).fetchall()
             self.assertEqual(sources, [("binance-futures",)])
 
-    def test_legacy_columns_can_still_be_written_after_migration(self) -> None:
+    def test_obsolete_metadata_columns_are_removed_before_writing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "symbols.db"
             with sqlite3.connect(database_path) as connection:
@@ -427,12 +430,23 @@ class SymbolStoreTests(unittest.TestCase):
                         symbol TEXT NOT NULL,
                         market_cap REAL NOT NULL,
                         provider_id TEXT NOT NULL,
+                        network TEXT,
+                        pool_address TEXT,
                         updated_at TEXT NOT NULL,
                         PRIMARY KEY (source, rank)
                     )
                     """
                 )
             store = service.SymbolStore(database_path)
+            with sqlite3.connect(database_path) as connection:
+                columns = {
+                    row[1] for row in connection.execute("PRAGMA table_info(symbols)")
+                }
+            self.assertTrue(
+                {"market_cap", "provider_id", "network", "pool_address"}.isdisjoint(
+                    columns
+                )
+            )
             store.replace_source(
                 "binance-spot",
                 [service.SymbolRecord(1, "BTCUSDT", 55.0)],
@@ -450,15 +464,14 @@ class ConfigurationTests(unittest.TestCase):
             service.parse_sources("binance-futures,binance-spot,binance-futures"),
             ("binance-futures", "binance-spot"),
         )
-        with self.assertRaisesRegex(Exception, "coingecko"):
-            service.parse_sources("coingecko")
+        with self.assertRaisesRegex(Exception, "not-a-source"):
+            service.parse_sources("not-a-source")
 
     def test_default_sources_do_not_require_a_provider_key(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
             args = service.parse_args([])
 
         self.assertEqual(args.sources, ("binance-futures", "binance-spot"))
-        self.assertFalse(hasattr(args, "coingecko_plan"))
         self.assertFalse(hasattr(args, "currency"))
 
     def test_environment_values_and_legacy_source_are_validated(self) -> None:

@@ -345,7 +345,7 @@ fn spawn_history_request(
         let mut response =
             send_history_request(&client, &history_url, &key, history_limit, false).await;
         if history_needs_market_fallback(&response) {
-            logger.warning(Some(feed_label(&key)), market_fallback_message(&key));
+            logger.warning(Some(feed_label(&key)), market_fallback_message());
             response =
                 send_history_request(&client, &market_history_url, &key, history_limit, true).await;
         }
@@ -400,29 +400,20 @@ async fn send_history_request(
 }
 
 fn history_query_params(key: &FeedKey, history_limit: u64) -> Vec<(String, String)> {
-    history_query_params_with_market_target(key, history_limit, false)
+    history_query_params_for_key(key, history_limit)
 }
 
 fn market_history_query_params(key: &FeedKey, history_limit: u64) -> Vec<(String, String)> {
-    history_query_params_with_market_target(key, history_limit, true)
+    history_query_params_for_key(key, history_limit)
 }
 
-fn history_query_params_with_market_target(
-    key: &FeedKey,
-    history_limit: u64,
-    market_fallback: bool,
-) -> Vec<(String, String)> {
+fn history_query_params_for_key(key: &FeedKey, history_limit: u64) -> Vec<(String, String)> {
     let mut query = vec![
         ("source".to_owned(), key.source.clone()),
         ("symbol".to_owned(), key.symbol.clone()),
         ("timeframe".to_owned(), key.timeframe.clone()),
         ("limit".to_owned(), history_limit.to_string()),
     ];
-    query.extend(if market_fallback {
-        coingecko_pool_query(key)
-    } else {
-        feed_coingecko_pool_query(key)
-    });
     query.extend(symbol_metadata_query(key));
     query
 }
@@ -467,7 +458,7 @@ async fn run_feed_session(context: FeedTaskContext) {
         };
         let connection = match primary_connection {
             Err(error) if websocket_needs_market_fallback(&error) => {
-                logger.warning(Some(feed_label(&key)), market_fallback_message(&key));
+                logger.warning(Some(feed_label(&key)), market_fallback_message());
                 tokio::select! {
                     _ = &mut cancel => return,
                     connection = connect_async(&market_websocket_url) => connection,
@@ -577,25 +568,20 @@ async fn run_feed_session(context: FeedTaskContext) {
 }
 
 fn feed_websocket_url(base_url: &str, key: &FeedKey) -> String {
-    websocket_url(base_url, key, false)
+    websocket_url(base_url, key)
 }
 
 fn market_websocket_url(base_url: &str, key: &FeedKey) -> String {
-    websocket_url(base_url, key, true)
+    websocket_url(base_url, key)
 }
 
-fn websocket_url(base_url: &str, key: &FeedKey, market_fallback: bool) -> String {
+fn websocket_url(base_url: &str, key: &FeedKey) -> String {
     let separator = if base_url.contains('?') { '&' } else { '?' };
     let mut query = vec![
         ("symbol".to_owned(), key.symbol.clone()),
         ("timeframe".to_owned(), key.timeframe.clone()),
         ("source".to_owned(), key.source.clone()),
     ];
-    query.extend(if market_fallback {
-        coingecko_pool_query(key)
-    } else {
-        feed_coingecko_pool_query(key)
-    });
     query.extend(symbol_metadata_query(key));
     let query = query
         .into_iter()
@@ -605,21 +591,6 @@ fn websocket_url(base_url: &str, key: &FeedKey, market_fallback: bool) -> String
     format!("{base_url}{separator}{query}")
 }
 
-fn coingecko_pool_query(key: &FeedKey) -> Vec<(String, String)> {
-    if key.source != "coingecko" {
-        return Vec::new();
-    }
-    let mut query = Vec::new();
-    if let (Some(network), Some(pool_address)) = (&key.network, &key.pool_address) {
-        query.push(("network".to_owned(), network.clone()));
-        query.push(("pool_address".to_owned(), pool_address.clone()));
-    }
-    if let Some(provider_id) = &key.provider_id {
-        query.push(("provider_id".to_owned(), provider_id.clone()));
-    }
-    query
-}
-
 fn symbol_metadata_query(key: &FeedKey) -> Vec<(String, String)> {
     key.symbol_metadata
         .as_ref()
@@ -627,26 +598,8 @@ fn symbol_metadata_query(key: &FeedKey) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-fn feed_coingecko_pool_query(key: &FeedKey) -> Vec<(String, String)> {
-    if key.network.is_some() && key.pool_address.is_some() {
-        coingecko_pool_query(key)
-    } else {
-        Vec::new()
-    }
-}
-
-fn market_fallback_message(key: &FeedKey) -> String {
-    match (&key.network, &key.pool_address) {
-        (Some(network), Some(pool_address)) if key.source == "coingecko" => format!(
-            "bin/feed is not available for this source-symbol; requesting data from bin/market with the pool {network}:{pool_address} from /symbols"
-        ),
-        _ if key.source == "coingecko" && key.provider_id.is_some() => format!(
-            "bin/feed is not available for this source-symbol; requesting data from bin/market with provider_id {} from /symbols",
-            key.provider_id.as_deref().unwrap_or_default()
-        ),
-        _ => "bin/feed is not available for this source-symbol; requesting data from bin/market"
-            .to_owned(),
-    }
+fn market_fallback_message() -> &'static str {
+    "bin/feed is not available for this source-symbol; requesting data from bin/market"
 }
 
 fn body_excerpt(body: &str) -> String {
@@ -753,9 +706,9 @@ async fn wait_or_cancel(cancel: &mut oneshot::Receiver<()>, duration: Duration) 
 #[cfg(test)]
 mod tests {
     use super::{
-        Endpoints, FeedKey, WsEnvelope, body_excerpt, coingecko_pool_query, feed_websocket_url,
-        history_query_params, live_event_matches, market_fallback_message,
-        market_history_query_params, market_websocket_url, should_fallback_status,
+        Endpoints, FeedKey, WsEnvelope, body_excerpt, feed_websocket_url, history_query_params,
+        live_event_matches, market_fallback_message, market_history_query_params,
+        market_websocket_url, should_fallback_status,
     };
     use crate::config::UiConfig;
 
@@ -764,9 +717,6 @@ mod tests {
             source: "binance".to_owned(),
             symbol: "BTCUSDT".to_owned(),
             timeframe: "1m".to_owned(),
-            provider_id: None,
-            network: None,
-            pool_address: None,
             symbol_metadata: None,
         }
     }
@@ -802,20 +752,14 @@ mod tests {
     }
 
     #[test]
-    fn includes_symbol_catalog_pool_metadata_in_feed_and_market_requests() {
+    fn includes_symbol_metadata_in_feed_and_market_requests() {
+        let payload = r#"{"rank":1,"symbol":"BTCUSDT","source_data":{"feed":{"volume":"123"}}}"#;
         let key = FeedKey {
-            source: "coingecko".to_owned(),
-            symbol: "WETHUSDC".to_owned(),
+            source: "binance-spot".to_owned(),
+            symbol: "BTCUSDT".to_owned(),
             timeframe: "1m".to_owned(),
-            provider_id: Some("wrapped-ether".to_owned()),
-            network: Some("eth".to_owned()),
-            pool_address: Some("0x1234".to_owned()),
-            symbol_metadata: Some(
-                r#"{"rank":1,"symbol":"WETHUSDC","source_data":{"market_cap":123.5}}"#.to_owned(),
-            ),
+            symbol_metadata: Some(payload.to_owned()),
         };
-        let expected_metadata =
-            r#"{"rank":1,"symbol":"WETHUSDC","source_data":{"market_cap":123.5}}"#;
 
         assert_eq!(
             history_query_params(&test_key(), 250),
@@ -826,39 +770,17 @@ mod tests {
                 ("limit".to_owned(), "250".to_owned()),
             ]
         );
-        assert_eq!(
-            coingecko_pool_query(&key),
-            vec![
-                ("network".to_owned(), "eth".to_owned()),
-                ("pool_address".to_owned(), "0x1234".to_owned()),
-                ("provider_id".to_owned(), "wrapped-ether".to_owned()),
-            ]
-        );
-        let history_query = history_query_params(&key, 250);
-        assert!(
-            history_query.contains(&("symbol_metadata".to_owned(), expected_metadata.to_owned()))
-        );
-        assert!(
-            market_history_query_params(&key, 250)
-                .contains(&("symbol_metadata".to_owned(), expected_metadata.to_owned()))
-        );
-        assert!(history_query.contains(&("network".to_owned(), "eth".to_owned())));
-        assert!(history_query.contains(&("pool_address".to_owned(), "0x1234".to_owned())));
-        assert!(
-            feed_websocket_url("ws://localhost/live/feed/ws", &key)
-                .contains("network=eth&pool_address=0x1234&provider_id=wrapped-ether")
-        );
-        assert!(
-            market_websocket_url("ws://localhost/live/market/ws", &key)
-                .contains("network=eth&pool_address=0x1234&provider_id=wrapped-ether")
-        );
-        assert!(feed_websocket_url("ws://localhost/live/feed/ws", &key).contains(
-            "symbol_metadata=%7B%22rank%22%3A1%2C%22symbol%22%3A%22WETHUSDC%22%2C%22source_data%22%3A%7B%22market_cap%22%3A123.5%7D%7D"
-        ));
-        assert!(market_websocket_url("ws://localhost/live/market/ws", &key).contains(
-            "symbol_metadata=%7B%22rank%22%3A1%2C%22symbol%22%3A%22WETHUSDC%22%2C%22source_data%22%3A%7B%22market_cap%22%3A123.5%7D%7D"
-        ));
-        assert!(market_fallback_message(&key).contains("pool eth:0x1234 from /symbols"));
+        for params in [
+            history_query_params(&key, 250),
+            market_history_query_params(&key, 250),
+        ] {
+            assert!(params.contains(&("symbol_metadata".to_owned(), payload.to_owned())));
+        }
+        assert!(feed_websocket_url("ws://localhost/live/feed/ws", &key)
+            .contains("symbol_metadata=%7B%22rank%22%3A1%2C%22symbol%22%3A%22BTCUSDT%22%2C%22source_data%22%3A%7B%22feed%22%3A%7B%22volume%22%3A%22123%22%7D%7D%7D"));
+        assert!(market_websocket_url("ws://localhost/live/market/ws", &key)
+            .contains("symbol_metadata=%7B%22rank%22%3A1%2C%22symbol%22%3A%22BTCUSDT%22%2C%22source_data%22%3A%7B%22feed%22%3A%7B%22volume%22%3A%22123%22%7D%7D%7D"));
+        assert!(market_fallback_message().contains("requesting data from bin/market"));
     }
 
     #[test]
@@ -867,14 +789,11 @@ mod tests {
             r#"{"rank":7,"symbol":"BTCUSDT","source_data":{"provider":{"field":"value"}}}"#;
         let encoded_payload = "symbol_metadata=%7B%22rank%22%3A7%2C%22symbol%22%3A%22BTCUSDT%22%2C%22source_data%22%3A%7B%22provider%22%3A%7B%22field%22%3A%22value%22%7D%7D%7D";
 
-        for source in ["binance", "coingecko"] {
+        for source in ["binance-futures", "binance-spot", "twelvedata"] {
             let key = FeedKey {
                 source: source.to_owned(),
                 symbol: "BTCUSDT".to_owned(),
                 timeframe: "1m".to_owned(),
-                provider_id: None,
-                network: None,
-                pool_address: None,
                 symbol_metadata: Some(payload.to_owned()),
             };
 
@@ -887,40 +806,6 @@ mod tests {
             assert!(feed_websocket_url("ws://localhost/feed", &key).contains(encoded_payload));
             assert!(market_websocket_url("ws://localhost/market", &key).contains(encoded_payload));
         }
-    }
-
-    #[test]
-    fn sends_coingecko_provider_id_even_when_no_onchain_pool_exists() {
-        let mut key = test_key();
-        key.provider_id = Some("figure-heloc".to_owned());
-        key.network = Some("eth".to_owned());
-        key.pool_address = Some("0x1234".to_owned());
-        assert!(coingecko_pool_query(&key).is_empty());
-
-        key.source = "coingecko".to_owned();
-        key.symbol = "FIGR_HELOC".to_owned();
-        key.pool_address = None;
-        assert_eq!(
-            coingecko_pool_query(&key),
-            vec![("provider_id".to_owned(), "figure-heloc".to_owned())]
-        );
-        assert!(
-            market_websocket_url("ws://localhost/live/market/ws", &key).contains(
-                "symbol=FIGR_HELOC&timeframe=1m&source=coingecko&provider_id=figure-heloc"
-            )
-        );
-        assert!(
-            !feed_websocket_url("ws://localhost/live/feed/ws", &key)
-                .contains("provider_id=figure-heloc")
-        );
-        assert!(
-            market_history_query_params(&key, 50)
-                .contains(&("provider_id".to_owned(), "figure-heloc".to_owned()))
-        );
-        assert!(
-            !history_query_params(&key, 50)
-                .contains(&("provider_id".to_owned(), "figure-heloc".to_owned()))
-        );
     }
 
     #[test]

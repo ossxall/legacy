@@ -89,9 +89,9 @@ class SymbolsServerTests(unittest.TestCase):
             {"binance_futures_ticker_24h": {"quoteVolume": "100"}},
         )
 
-    def test_coingecko_is_not_an_allowed_source(self) -> None:
+    def test_unsupported_source_is_not_allowed(self) -> None:
         with self.assertRaises(HTTPError) as error:
-            urlopen(f"{self.base_url}/symbols?source=coingecko", timeout=5)
+            urlopen(f"{self.base_url}/symbols?source=unknown", timeout=5)
 
         self.assertEqual(error.exception.code, 400)
         payload = json.loads(error.exception.read().decode("utf-8"))

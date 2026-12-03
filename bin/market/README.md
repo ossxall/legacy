@@ -11,7 +11,6 @@ tengan un Deployment dedicado de `feed`.
 - `GET /live/market/klines?symbol=BTCUSDT&timeframe=5m&limit=500&source=binance-futures`
 - `GET /live/market/klines?symbol=BTCUSDT&timeframe=5m&limit=500&source=binance-spot`
 - `WS /live/market/ws?symbol=BTCUSDT&timeframe=5m&source=binance-spot`
-- `WS /live/market/ws?symbol=FIGR_HELOC&timeframe=4h&source=coingecko&provider_id=figure-heloc`
 - `GET /live/market/health`
 - `GET /live/market/status`
 - `GET /livez` y `GET /readyz` para probes
@@ -21,7 +20,7 @@ El contrato JSON y los timeframes (`1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`,
 Las velas fuente son de `1m`; los intervalos mayores se resamplean de la
 respuesta directa del proveedor. El historial se devuelve en orden cronológico.
 El WebSocket emite un `snapshot` inicial y luego eventos `candle`. Binance usa
-su WebSocket; Twelve Data y CoinGecko sondean sus APIs REST.
+su WebSocket; Twelve Data sondea su API REST.
 
 Los valores OHLCV se parsean, agregan y serializan con decimales exactos, sin
 pasar por `f64` en el servidor. Se conserva la escala decimal del proveedor,
@@ -30,15 +29,9 @@ Si un valor excede la precisión decimal soportada, se rechaza en vez de
 redondearlo silenciosamente.
 
 Fuentes admitidas: Binance USDⓈ-M Futures (`binance-futures`, compatible con el
-alias `binance`), Binance Spot (`binance-spot`), Twelve Data (`twelvedata`) y
-CoinGecko (`coingecko`). CoinGecko requiere una API key. `/symbols` solo sirve
-catálogos Binance; para CoinGecko Onchain, el cliente debe enviar `network` y
-`pool_address`, o usar el mapa de pools configurado. Si no hay pool pero sí
-`provider_id`, se usa el OHLC de CoinGecko Markets por ID. Los símbolos con pool
-Onchain aceptan todos los timeframes de la API. Los símbolos que solo tienen
-`provider_id` usan CoinGecko Markets, que solo ofrece velas de 4h; solicitar otro
-timeframe devuelve un error con el símbolo y el intervalo admitido. En WebSocket,
-el error se envía en un mensaje `{"type":"error","error":"..."}`.
+alias `binance`), Binance Spot (`binance-spot`) y Twelve Data (`twelvedata`).
+`/symbols` proporciona los catálogos Binance. En WebSocket, los errores se envían
+en un mensaje `{"type":"error","error":"..."}`.
 
 ## Configuración
 
@@ -50,32 +43,12 @@ el error se envía en un mensaje `{"type":"error","error":"..."}`.
 | `MARKET_REST_POLL_INTERVAL` | `60` | Segundos entre sondeos de Twelve Data |
 | `MARKET_WS_CONNECT_TIMEOUT` | `10` | Timeout de conexión al WebSocket de Binance |
 | `MARKET_TWELVEDATA_API_KEY` | — | API key para `source=twelvedata` |
-| `MARKET_COINGECKO_API_KEY` | — | API key para `source=coingecko` |
-| `MARKET_COINGECKO_API_PLAN` | `demo` | `demo` o `pro` |
-| `MARKET_COINGECKO_POOLS` | — | Mapa JSON de símbolos a objetos `network`/`pool_address` |
-| `MARKET_COINGECKO_SYMBOL` | — | Símbolo para el pool único legacy configurado con `NETWORK`/`POOL_ADDRESS` |
-| `MARKET_COINGECKO_NETWORK` | — | ID de red del pool único legacy |
-| `MARKET_COINGECKO_POOL_ADDRESS` | — | Dirección del pool único legacy |
-| `MARKET_COINGECKO_POLL_INTERVAL` | `10` | Segundos entre sondeos (mínimo 5) |
 | `MARKET_LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn` o `error` |
 
-Las claves `FEED_TWELVEDATA_API_KEY` y `FEED_COINGECKO_*` se aceptan como
-compatibilidad si no están definidas sus variables `MARKET_*` equivalentes.
+`FEED_TWELVEDATA_API_KEY` se acepta como compatibilidad si no está definida
+`MARKET_TWELVEDATA_API_KEY`.
 La configuración local se carga desde `.env`, `bin/market/.env` y
 `bin/market/.env.dev`.
-
-Ejemplo para configurar varios pools:
-
-```dotenv
-MARKET_COINGECKO_API_KEY=tu_clave_demo
-MARKET_COINGECKO_POOLS='{"ETH":{"network":"eth","pool_address":"0x...","provider_id":"ethereum"},"WETHUSDC":{"network":"eth","pool_address":"0x...","provider_id":"ethereum"}}'
-```
-
-Las claves del mapa son los símbolos exactos enviados por el cliente.
-Un pool enviado en la solicitud tiene prioridad sobre el mapa. Para monedas sin
-pool, `provider_id` permite consultar el endpoint estándar `/coins/{id}/ohlc`.
-Si no se envía pool ni `provider_id` y tampoco hay una clave configurada,
-responde 404 con un mensaje explícito.
 
 ## Ejecución local
 

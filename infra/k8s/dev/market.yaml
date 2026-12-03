@@ -39,18 +39,6 @@ spec:
                   name: feed-twelvedata-credentials
                   key: FEED_TWELVEDATA_API_KEY
                   optional: true
-            - name: MARKET_COINGECKO_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: feed-coingecko-credentials
-                  key: FEED_COINGECKO_API_KEY
-                  optional: true
-            - name: MARKET_COINGECKO_POOLS
-              valueFrom:
-                secretKeyRef:
-                  name: market-coingecko-pools
-                  key: MARKET_COINGECKO_POOLS
-                  optional: true
           resources:
             requests:
               cpu: 100m

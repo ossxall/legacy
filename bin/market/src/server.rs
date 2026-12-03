@@ -1,5 +1,5 @@
 use crate::{
-    config::{CoinGeckoPool, CoinGeckoTarget, Config},
+    config::Config,
     model::{
         Candle, SUPPORTED_TIMEFRAMES, aggregate, bucket_start, shift_buckets, validate_timeframe,
     },
@@ -47,32 +47,13 @@ impl AppState {
         }
     }
 
-    async fn source(
-        &self,
-        source_name: &str,
-        symbol: &str,
-        coingecko_target: Option<CoinGeckoTarget>,
-    ) -> anyhow::Result<Arc<dyn CandleSource>> {
-        let cache_key = if source_name == "coingecko" {
-            match coingecko_target.as_ref() {
-                Some(CoinGeckoTarget::Pool(pool)) => format!(
-                    "{source_name}:{symbol}:{}:{}",
-                    pool.network, pool.pool_address
-                ),
-                Some(CoinGeckoTarget::CoinId(provider_id)) => {
-                    format!("{source_name}:coin:{provider_id}")
-                }
-                None => format!("{source_name}:{symbol}"),
-            }
-        } else {
-            source_name.to_string()
-        };
+    async fn source(&self, source_name: &str) -> anyhow::Result<Arc<dyn CandleSource>> {
+        let cache_key = source_name.to_string();
         let mut sources = self.sources.lock().await;
         if let Some(source) = sources.get(&cache_key) {
             return Ok(source.clone());
         }
-        let source =
-            sources::create_with_target(&self.config, source_name, symbol, coingecko_target)?;
+        let source = sources::create(&self.config, source_name)?;
         sources.insert(cache_key, source.clone());
         Ok(source)
     }
@@ -86,9 +67,6 @@ struct MarketQuery {
     timeframe: String,
     limit: Option<String>,
     source: Option<String>,
-    network: Option<String>,
-    pool_address: Option<String>,
-    provider_id: Option<String>,
     symbol_metadata: Option<String>,
 }
 
@@ -102,13 +80,6 @@ impl ApiError {
     fn bad_request(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
-            message: message.into(),
-        }
-    }
-
-    fn not_found(message: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::NOT_FOUND,
             message: message.into(),
         }
     }
@@ -149,9 +120,6 @@ fn log_request_received(request_id: u64, route: &str, query: &MarketQuery) {
         timeframe = %query.timeframe,
         timeframe_present = !query.timeframe.trim().is_empty(),
         limit = query.limit.as_deref().unwrap_or("<default>"),
-        network = query.network.as_deref().unwrap_or("<missing>"),
-        pool_address = query.pool_address.as_deref().unwrap_or("<missing>"),
-        provider_id = query.provider_id.as_deref().unwrap_or("<missing>"),
         symbol_metadata_present = query.symbol_metadata.is_some(),
         symbol_metadata_bytes = query.symbol_metadata.as_ref().map_or(0, String::len),
         symbol_metadata_valid = metadata_valid,
@@ -242,8 +210,7 @@ async fn history_handler(
     log_request_received(request_id, ROUTE, &query);
 
     let result = async {
-        let (source_name, symbol, timeframe, limit, coingecko_target) =
-            validate_query(&query, true)?;
+        let (source_name, symbol, timeframe, limit) = validate_query(&query, true)?;
         info!(
             request_id,
             source = %source_name,
@@ -253,9 +220,9 @@ async fn history_handler(
             "market request validated"
         );
         let source = state
-            .source(&source_name, &symbol, coingecko_target)
+            .source(&source_name)
             .await
-            .map_err(source_configuration_error)?;
+            .map_err(ApiError::unavailable)?;
         info!(
             request_id,
             source = %source_name,
@@ -270,7 +237,7 @@ async fn history_handler(
             chrono::Utc::now().timestamp_millis(),
         )
         .await
-        .map_err(market_source_error)?;
+        .map_err(ApiError::unavailable)?;
 
         Ok::<_, ApiError>(Json(json!({
             "symbol": symbol,
@@ -312,8 +279,7 @@ async fn websocket_handler(
     const ROUTE: &str = "/live/market/ws";
     log_request_received(request_id, ROUTE, &query);
 
-    let (source_name, symbol, timeframe, _, coingecko_target) = match validate_query(&query, false)
-    {
+    let (source_name, symbol, timeframe, _) = match validate_query(&query, false) {
         Ok(validated) => validated,
         Err(error) => {
             log_request_failure(request_id, ROUTE, started_at, &error);
@@ -327,10 +293,10 @@ async fn websocket_handler(
         timeframe = %timeframe,
         "market WebSocket request validated"
     );
-    let source = match state.source(&source_name, &symbol, coingecko_target).await {
+    let source = match state.source(&source_name).await {
         Ok(source) => source,
         Err(error) => {
-            let error = source_configuration_error(error);
+            let error = ApiError::unavailable(error);
             log_request_failure(request_id, ROUTE, started_at, &error);
             return Err(error);
         }
@@ -355,24 +321,6 @@ async fn websocket_handler(
             started_at,
         )
     }))
-}
-
-fn source_configuration_error(error: anyhow::Error) -> ApiError {
-    let message = error.to_string();
-    if message.contains("no CoinGecko pool is configured") {
-        ApiError::not_found(message)
-    } else {
-        ApiError::unavailable(message)
-    }
-}
-
-fn market_source_error(error: anyhow::Error) -> ApiError {
-    let message = error.to_string();
-    if message.contains("not supported for CoinGecko symbol") {
-        ApiError::bad_request(message)
-    } else {
-        source_configuration_error(anyhow::anyhow!(message))
-    }
 }
 
 async fn load_history(
@@ -722,7 +670,7 @@ async fn send_json(socket: &mut WebSocket, payload: &Value) -> Result<(), axum::
 fn validate_query(
     query: &MarketQuery,
     include_limit: bool,
-) -> Result<(String, String, String, usize, Option<CoinGeckoTarget>), ApiError> {
+) -> Result<(String, String, String, usize), ApiError> {
     let source = query
         .source
         .as_deref()
@@ -731,10 +679,10 @@ fn validate_query(
         .to_ascii_lowercase();
     if !matches!(
         source.as_str(),
-        "binance" | "binance-futures" | "binance-spot" | "twelvedata" | "coingecko"
+        "binance" | "binance-futures" | "binance-spot" | "twelvedata"
     ) {
         return Err(ApiError::bad_request(
-            "unsupported source; use binance-futures, binance-spot, twelvedata, or coingecko",
+            "unsupported source; use binance-futures, binance-spot, or twelvedata",
         ));
     }
     let requested_symbol = query.symbol.trim();
@@ -748,24 +696,15 @@ fn validate_query(
             "missing required query attribute: timeframe",
         ));
     }
-    let symbol = if source == "coingecko" {
-        requested_symbol.to_owned()
-    } else {
-        requested_symbol.to_ascii_uppercase()
-    };
+    let symbol = requested_symbol.to_ascii_uppercase();
     if !(2..=30).contains(&symbol.len())
-        || !symbol.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric()
-                || matches!(byte, b'/' | b'.' | b'-')
-                || (source == "coingecko" && byte == b'_')
-        })
+        || !symbol
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'-'))
     {
-        let message = if source == "coingecko" {
-            "CoinGecko symbol must contain 2-30 ASCII letters, digits, '/', '.', '-', or '_'"
-        } else {
-            "symbol must contain 2-30 ASCII letters, digits, '/', '.' or '-'"
-        };
-        return Err(ApiError::bad_request(message));
+        return Err(ApiError::bad_request(
+            "symbol must contain 2-30 ASCII letters, digits, '/', '.' or '-'",
+        ));
     }
     let timeframe = validate_timeframe(&query.timeframe)
         .map_err(ApiError::bad_request)?
@@ -775,88 +714,7 @@ fn validate_query(
     } else {
         1
     };
-    let coingecko_target = validate_pool_query(query, &source)?;
-    Ok((source, symbol, timeframe, limit, coingecko_target))
-}
-
-fn validate_pool_query(
-    query: &MarketQuery,
-    source: &str,
-) -> Result<Option<CoinGeckoTarget>, ApiError> {
-    let network = query
-        .network
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let pool_address = query
-        .pool_address
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let provider_id = query
-        .provider_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-
-    match (network, pool_address) {
-        (None, None) => {
-            let Some(provider_id) = provider_id else {
-                return Ok(None);
-            };
-            if source != "coingecko" {
-                return Err(ApiError::bad_request(
-                    "provider_id is only valid for source=coingecko",
-                ));
-            }
-            if !valid_coingecko_provider_id(provider_id) {
-                return Err(ApiError::bad_request("invalid CoinGecko provider_id"));
-            }
-            Ok(Some(CoinGeckoTarget::CoinId(provider_id.to_owned())))
-        }
-        (Some(network), Some(pool_address)) => {
-            if source != "coingecko" {
-                return Err(ApiError::bad_request(
-                    "network and pool_address are only valid for source=coingecko",
-                ));
-            }
-            let network = network.to_ascii_lowercase();
-            if network.len() > 64
-                || !network.bytes().all(|byte| {
-                    byte.is_ascii_lowercase()
-                        || byte.is_ascii_digit()
-                        || matches!(byte, b'-' | b'_')
-                })
-            {
-                return Err(ApiError::bad_request("invalid CoinGecko network ID"));
-            }
-            if !(2..=128).contains(&pool_address.len())
-                || !pool_address
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-            {
-                return Err(ApiError::bad_request("invalid CoinGecko pool address"));
-            }
-            if provider_id.is_some_and(|id| !valid_coingecko_provider_id(id)) {
-                return Err(ApiError::bad_request("invalid CoinGecko provider_id"));
-            }
-            Ok(Some(CoinGeckoTarget::Pool(CoinGeckoPool {
-                network,
-                pool_address: pool_address.to_owned(),
-                provider_id: provider_id.map(str::to_owned),
-            })))
-        }
-        _ => Err(ApiError::bad_request(
-            "network and pool_address must be provided together",
-        )),
-    }
-}
-
-fn valid_coingecko_provider_id(provider_id: &str) -> bool {
-    (1..=128).contains(&provider_id.len())
-        && provider_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    Ok((source, symbol, timeframe, limit))
 }
 
 fn validate_limit(value: Option<&str>) -> Result<usize, ApiError> {
@@ -898,7 +756,6 @@ fn status_response(state: AppState, concise: bool) -> Response {
                 "binance-futures",
                 "binance-spot",
                 "twelvedata",
-                "coingecko"
             ],
             "supported_timeframes": SUPPORTED_TIMEFRAMES,
         },
@@ -946,9 +803,9 @@ mod tests {
         let fields = json_field_paths(&json!({
             "rank": 4,
             "source_data": {
-                "coingecko_market": {"current_price": 123.5},
-                "coingecko_pools": {
-                    "data": [{"attributes": {"address": "0x1234"}}]
+                "provider": {"current_price": 123.5},
+                "markets": {
+                    "data": [{"attributes": {"symbol": "BTCUSDT"}}]
                 }
             }
         }));
@@ -957,12 +814,12 @@ mod tests {
         assert!(
             fields
                 .iter()
-                .any(|field| field == "source_data.coingecko_market.current_price")
+                .any(|field| field == "source_data.provider.current_price")
         );
         assert!(
             fields
                 .iter()
-                .any(|field| field == "source_data.coingecko_pools.data.attributes.address")
+                .any(|field| field == "source_data.markets.data.attributes.symbol")
         );
     }
 
@@ -992,17 +849,13 @@ mod tests {
             timeframe: "5m".to_string(),
             limit: Some("12".to_string()),
             source: Some("TWELVEDATA".to_string()),
-            network: None,
-            pool_address: None,
-            provider_id: None,
             symbol_metadata: None,
         };
-        let (source, symbol, timeframe, limit, pool) = validate_query(&query, true).unwrap();
+        let (source, symbol, timeframe, limit) = validate_query(&query, true).unwrap();
         assert_eq!(source, "twelvedata");
         assert_eq!(symbol, "EUR/USD");
         assert_eq!(timeframe, "5m");
         assert_eq!(limit, 12);
-        assert!(pool.is_none());
 
         for source in ["binance-futures", "binance-spot"] {
             let query = MarketQuery {
@@ -1010,12 +863,9 @@ mod tests {
                 timeframe: "1m".to_string(),
                 limit: Some("10".to_string()),
                 source: Some(source.to_owned()),
-                network: None,
-                pool_address: None,
-                provider_id: None,
                 symbol_metadata: None,
             };
-            let (validated_source, symbol, _, _, _) = validate_query(&query, true).unwrap();
+            let (validated_source, symbol, _, _) = validate_query(&query, true).unwrap();
             assert_eq!(validated_source, source);
             assert_eq!(symbol, "BTCUSDT");
         }
@@ -1029,89 +879,12 @@ mod tests {
     }
 
     #[test]
-    fn validates_and_uses_dynamic_coingecko_pool_metadata() {
-        let query = MarketQuery {
-            symbol: "FIGR_HELOC".to_string(),
-            timeframe: "1m".to_string(),
-            limit: Some("20".to_string()),
-            source: Some("coingecko".to_string()),
-            network: Some("polygon_pos".to_string()),
-            pool_address: Some("0x1234".to_string()),
-            provider_id: Some("wrapped-ether".to_string()),
-            symbol_metadata: None,
-        };
-        let (_, symbol, _, _, target) = validate_query(&query, true).unwrap();
-        assert_eq!(symbol, "FIGR_HELOC");
-        let Some(CoinGeckoTarget::Pool(pool)) = target else {
-            panic!("expected an on-chain CoinGecko pool target");
-        };
-        assert_eq!(pool.network, "polygon_pos");
-        assert_eq!(pool.pool_address, "0x1234");
-        assert_eq!(pool.provider_id.as_deref(), Some("wrapped-ether"));
-
-        let incomplete = MarketQuery {
-            pool_address: None,
-            ..query
-        };
-        assert!(validate_query(&incomplete, true).is_err());
-    }
-
-    #[test]
-    fn preserves_coingecko_symbol_case_and_rejects_underscores_for_other_sources() {
-        let query = MarketQuery {
-            symbol: "FiGr_HeLoC".to_string(),
-            timeframe: "4h".to_string(),
-            limit: Some("20".to_string()),
-            source: Some("coingecko".to_string()),
-            network: Some("polygon_pos".to_string()),
-            pool_address: Some("0x1234".to_string()),
-            provider_id: None,
-            symbol_metadata: None,
-        };
-        let (_, symbol, _, _, _) = validate_query(&query, true).unwrap();
-        assert_eq!(symbol, "FiGr_HeLoC");
-
-        let non_coingecko_query = MarketQuery {
-            source: Some("binance".to_string()),
-            network: None,
-            pool_address: None,
-            ..query
-        };
-        assert!(validate_query(&non_coingecko_query, true).is_err());
-    }
-
-    #[test]
-    fn uses_provider_id_as_a_coingecko_market_target_without_a_pool() {
-        let query = MarketQuery {
-            symbol: "FIGR_HELOC".to_string(),
-            timeframe: "4h".to_string(),
-            limit: Some("50".to_string()),
-            source: Some("coingecko".to_string()),
-            network: None,
-            pool_address: None,
-            provider_id: Some("figure-heloc".to_string()),
-            symbol_metadata: None,
-        };
-
-        let (_, symbol, _, _, target) = validate_query(&query, true).unwrap();
-
-        assert_eq!(symbol, "FIGR_HELOC");
-        assert!(matches!(
-            target,
-            Some(CoinGeckoTarget::CoinId(provider_id)) if provider_id == "figure-heloc"
-        ));
-    }
-
-    #[test]
     fn reports_missing_required_query_attributes() {
         let query = MarketQuery {
             symbol: String::new(),
             timeframe: "1m".to_string(),
             limit: Some("10".to_string()),
             source: Some("binance".to_string()),
-            network: None,
-            pool_address: None,
-            provider_id: None,
             symbol_metadata: None,
         };
         let error = validate_query(&query, true).unwrap_err();
@@ -1124,25 +897,6 @@ mod tests {
         };
         let error = validate_query(&query, true).unwrap_err();
         assert!(error.message.contains("timeframe"));
-    }
-
-    #[test]
-    fn an_unmapped_coingecko_symbol_is_reported_as_not_found() {
-        let error = source_configuration_error(anyhow::anyhow!(
-            "no CoinGecko pool is configured for symbol \"ETH\""
-        ));
-        assert_eq!(error.status, StatusCode::NOT_FOUND);
-        assert!(error.message.contains("ETH"));
-    }
-
-    #[test]
-    fn a_coingecko_symbol_timeframe_mismatch_is_a_bad_request() {
-        let error = market_source_error(anyhow::anyhow!(
-            "timeframe '1h' is not supported for CoinGecko symbol 'FIGR_HELOC'; this symbol supports only 4h because it has no Onchain pool"
-        ));
-        assert_eq!(error.status, StatusCode::BAD_REQUEST);
-        assert!(error.message.contains("FIGR_HELOC"));
-        assert!(error.message.contains("only 4h"));
     }
 
     #[test]

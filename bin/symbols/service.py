@@ -428,8 +428,7 @@ class SymbolStore:
             symbol_columns = {
                 row[1] for row in connection.execute("PRAGMA table_info(symbols)")
             }
-            # Older databases stored market cap and provider metadata. Keep the
-            # legacy columns intact, but mark old volumes unknown until refresh.
+            # Older databases may not have the current Binance-specific fields.
             if "quote_volume_24h" not in symbol_columns:
                 connection.execute(
                     "ALTER TABLE symbols ADD COLUMN quote_volume_24h REAL NOT NULL DEFAULT 0"
@@ -441,6 +440,42 @@ class SymbolStore:
             if "price_tick_size" not in symbol_columns:
                 connection.execute("ALTER TABLE symbols ADD COLUMN price_tick_size TEXT")
                 symbol_columns.add("price_tick_size")
+
+            obsolete_metadata_columns = {
+                "market_cap",
+                "provider_id",
+                "network",
+                "pool_address",
+            }
+            if obsolete_metadata_columns & symbol_columns:
+                connection.execute("DROP INDEX IF EXISTS symbols_source_symbol")
+                connection.execute("ALTER TABLE symbols RENAME TO symbols_before_cleanup")
+                connection.execute(
+                    """
+                    CREATE TABLE symbols (
+                        source TEXT NOT NULL,
+                        rank INTEGER NOT NULL,
+                        symbol TEXT NOT NULL,
+                        quote_volume_24h REAL NOT NULL,
+                        price_tick_size TEXT,
+                        source_data_json TEXT,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (source, rank)
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    INSERT INTO symbols
+                        (source, rank, symbol, quote_volume_24h, price_tick_size,
+                         source_data_json, updated_at)
+                    SELECT source, rank, symbol, quote_volume_24h, price_tick_size,
+                           source_data_json, updated_at
+                    FROM symbols_before_cleanup
+                    """
+                )
+                connection.execute("DROP TABLE symbols_before_cleanup")
+
             connection.execute(
                 """
                 CREATE INDEX IF NOT EXISTS symbols_source_symbol
@@ -480,11 +515,6 @@ class SymbolStore:
                     or _price_tick_size_from_source_data(source_data_json),
                     "source_data_json": source_data_json,
                     "updated_at": updated_at,
-                    # Satisfy NOT NULL constraints in databases from older versions.
-                    "market_cap": 0.0,
-                    "provider_id": "",
-                    "network": None,
-                    "pool_address": None,
                 }
                 columns = [
                     name
@@ -494,10 +524,6 @@ class SymbolStore:
                         "symbol",
                         "quote_volume_24h",
                         "price_tick_size",
-                        "market_cap",
-                        "provider_id",
-                        "network",
-                        "pool_address",
                         "source_data_json",
                         "updated_at",
                     )
@@ -539,10 +565,13 @@ class SymbolStore:
                         (tick_size, source, rank),
                     )
 
-            # CoinGecko is no longer a catalog source; discard its persisted rows
-            # so it cannot reappear in migrated stores or aggregate API responses.
-            connection.execute("DELETE FROM symbols WHERE source = 'coingecko'")
-            connection.execute("DELETE FROM source_updates WHERE source = 'coingecko'")
+            # Remove data for catalog sources that this version no longer serves.
+            connection.execute(
+                "DELETE FROM symbols WHERE source NOT IN ('binance-futures', 'binance-spot')"
+            )
+            connection.execute(
+                "DELETE FROM source_updates WHERE source NOT IN ('binance-futures', 'binance-spot')"
+            )
 
     def replace_source(
         self,
@@ -567,10 +596,6 @@ class SymbolStore:
                     "symbol",
                     "quote_volume_24h",
                     "price_tick_size",
-                    "market_cap",
-                    "provider_id",
-                    "network",
-                    "pool_address",
                     "source_data_json",
                     "updated_at",
                 )
@@ -584,10 +609,6 @@ class SymbolStore:
                     "symbol": record.symbol,
                     "quote_volume_24h": record.quote_volume_24h,
                     "price_tick_size": record.price_tick_size,
-                    "market_cap": 0.0,
-                    "provider_id": "",
-                    "network": None,
-                    "pool_address": None,
                     "source_data_json": (
                         json.dumps(
                             record.source_data,

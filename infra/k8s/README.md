@@ -103,21 +103,6 @@ kubectl create secret generic feed-twelvedata-credentials -n default \
   --from-literal=FEED_TWELVEDATA_API_KEY="$FEED_TWELVEDATA_API_KEY"
 ```
 
-Para usar CoinGecko desde `market`, configura la API key. El catálogo
-`/symbols` solo contiene Binance y ya no proporciona metadatos de CoinGecko.
-Los clientes que consultan CoinGecko desde `market` pueden enviar
-`provider_id`, `network` y `pool_address` directamente. Feed solo responde si
-el pool coincide con su configuración; Market usa el pool recibido directamente.
-El mapa manual queda como fallback para clientes que no envían esos datos:
-
-```bash
-kubectl create secret generic feed-coingecko-credentials -n default \
-  --from-literal=FEED_COINGECKO_API_KEY="$FEED_COINGECKO_API_KEY"
-kubectl create secret generic market-coingecko-pools -n default \
-  --from-literal=MARKET_COINGECKO_POOLS='{"WETHUSDC":{"network":"eth","pool_address":"0x...","provider_id":"ethereum"}}' \
-  --dry-run=client -o yaml | kubectl apply -f -
-```
-
 `/symbols` guarda los catálogos de Binance Spot y Futures ordenados por volumen
 cotizado de 24 horas.
 

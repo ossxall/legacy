@@ -1,13 +1,9 @@
-use crate::{
-    config::{CoinGeckoTarget, Config},
-    model::Candle,
-};
+use crate::{config::Config, model::Candle};
 use anyhow::{Result, bail};
 use futures_util::{future::BoxFuture, stream::BoxStream};
 use std::sync::Arc;
 
 pub mod binance;
-pub mod coingecko;
 pub mod twelvedata;
 
 /// Provider adapter contract. Implementations return canonical normalized
@@ -46,23 +42,13 @@ pub trait CandleSource: Send + Sync {
     ) -> BoxFuture<'a, Result<BoxStream<'a, Result<Candle>>>>;
 }
 
-pub fn create_with_target(
-    config: &Config,
-    source: &str,
-    symbol: &str,
-    coingecko_target: Option<CoinGeckoTarget>,
-) -> Result<Arc<dyn CandleSource>> {
+pub fn create(config: &Config, source: &str) -> Result<Arc<dyn CandleSource>> {
     match source {
         "binance" | "binance-futures" => Ok(Arc::new(binance::BinanceSource::new(config)?)),
         "binance-spot" => Ok(Arc::new(binance::BinanceSource::new_spot(config)?)),
         "twelvedata" => Ok(Arc::new(twelvedata::TwelveDataSource::new(config)?)),
-        "coingecko" => Ok(Arc::new(coingecko::CoinGeckoSource::new_with_target(
-            config,
-            symbol,
-            coingecko_target.as_ref(),
-        )?)),
         source => bail!(
-            "unsupported source {source:?}; available sources: binance, binance-futures, binance-spot, twelvedata, coingecko"
+            "unsupported source {source:?}; available sources: binance, binance-futures, binance-spot, twelvedata"
         ),
     }
 }
