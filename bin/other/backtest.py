@@ -5,22 +5,26 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import math
 from pathlib import Path
 import re
+import sqlite3
 import sys
 from typing import Any
 
 import pandas as pd
 import requests
+import talib
 import vectorbt as vbt
 
 BINANCE_FUTURES_KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
 MAX_KLINES_PER_REQUEST = 1500
-TIMEFRAME = "4h"
-RSI_PERIOD = 10
-ENTRY_RSI_THRESHOLD = 33
-STOP_LOSS = 0.01
+TIMEFRAME = "1d"
+RSI_PERIOD = 14
+ENTRY_RSI_THRESHOLD = 20
+STOP_LOSS = 0.03
 TAKE_PROFIT_LEGS = ("TP1", "TP2", "TP3")
+DEFAULT_CACHE_DB = Path(__file__).resolve().with_name("backtest_cache.db")
 SUPPORTED_INTERVALS = {
     "1m",
     "3m",
@@ -117,7 +121,10 @@ def download_klines(
                 break
 
     if not rows:
-        raise ValueError("Binance no devolvió velas cerradas para ese rango.")
+        return pd.DataFrame(
+            columns=("open", "high", "low", "close", "volume"),
+            index=pd.DatetimeIndex([], name="open_time", tz="UTC"),
+        )
 
     frame = pd.DataFrame(
         {
@@ -137,30 +144,140 @@ def download_klines(
     )
 
 
-def calculate_rsi(close: pd.Series, period: int = 14) -> pd.Series:
-    """Calculate Wilder-style RSI."""
+def interval_milliseconds(interval: str) -> int:
+    """Return a fixed Binance interval in milliseconds for cache gap detection."""
+    match = re.fullmatch(r"(\d+)([mhdw])", interval)
+    if match is None:
+        raise ValueError(f"No se puede calcular la duración de {interval}")
+    amount = int(match.group(1))
+    unit_ms = {"m": 60_000, "h": 3_600_000, "d": 86_400_000, "w": 604_800_000}
+    return amount * unit_ms[match.group(2)]
+
+
+def load_cached_klines(
+    symbol: str,
+    interval: str,
+    start: datetime,
+    end: datetime,
+    database: Path,
+) -> pd.DataFrame:
+    """Load candles from SQLite and download only missing time ranges."""
+    if start >= end:
+        raise ValueError("--start debe ser anterior a --end")
+
+    start_ms = int(start.timestamp() * 1000)
+    end_ms = int(end.timestamp() * 1000)
+    step_ms = interval_milliseconds(interval)
+    first_open_ms = ((start_ms + step_ms - 1) // step_ms) * step_ms
+
+    database.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS klines (
+                symbol TEXT NOT NULL,
+                interval TEXT NOT NULL,
+                open_time_ms INTEGER NOT NULL,
+                open REAL NOT NULL,
+                high REAL NOT NULL,
+                low REAL NOT NULL,
+                close REAL NOT NULL,
+                volume REAL NOT NULL,
+                PRIMARY KEY (symbol, interval, open_time_ms)
+            )
+            """
+        )
+        cached_times = [
+            row[0]
+            for row in connection.execute(
+                """
+                SELECT open_time_ms FROM klines
+                WHERE symbol = ? AND interval = ?
+                  AND open_time_ms BETWEEN ? AND ?
+                ORDER BY open_time_ms
+                """,
+                (symbol, interval, first_open_ms, end_ms),
+            )
+        ]
+
+        # Fetch only gaps between cached candles, plus any uncached range at either end.
+        missing_ranges: list[tuple[int, int]] = []
+        next_open_ms = first_open_ms
+        for cached_open_ms in cached_times:
+            if cached_open_ms > next_open_ms:
+                missing_ranges.append((next_open_ms, cached_open_ms - 1))
+            next_open_ms = max(next_open_ms, cached_open_ms + step_ms)
+        if next_open_ms <= end_ms:
+            missing_ranges.append((next_open_ms, end_ms))
+
+        for gap_start_ms, gap_end_ms in missing_ranges:
+            gap = download_klines(
+                symbol,
+                interval,
+                datetime.fromtimestamp(gap_start_ms / 1000, tz=timezone.utc),
+                datetime.fromtimestamp(gap_end_ms / 1000, tz=timezone.utc),
+            )
+            if gap.empty:
+                continue
+            gap_rows = [
+                (
+                    symbol,
+                    interval,
+                    int(open_time.value // 1_000_000),
+                    row.open,
+                    row.high,
+                    row.low,
+                    row.close,
+                    row.volume,
+                )
+                for open_time, row in gap.iterrows()
+            ]
+            connection.executemany(
+                """
+                INSERT OR REPLACE INTO klines
+                    (symbol, interval, open_time_ms, open, high, low, close, volume)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                gap_rows,
+            )
+            connection.commit()
+
+        rows = connection.execute(
+            """
+            SELECT open_time_ms, open, high, low, close, volume FROM klines
+            WHERE symbol = ? AND interval = ?
+              AND open_time_ms BETWEEN ? AND ?
+            ORDER BY open_time_ms
+            """,
+            (symbol, interval, first_open_ms, end_ms),
+        ).fetchall()
+
+    if not rows:
+        raise ValueError("Binance no devolvió velas cerradas para ese rango.")
+
+    frame = pd.DataFrame(
+        rows, columns=("open_time_ms", "open", "high", "low", "close", "volume")
+    )
+    frame["open_time"] = pd.to_datetime(frame["open_time_ms"], unit="ms", utc=True)
+    return frame.drop(columns="open_time_ms").set_index("open_time")
+
+
+def calculate_rsi(close: pd.Series, period: int = RSI_PERIOD) -> pd.Series:
+    """Calculate RSI with TA-Lib."""
     if period < 1:
         raise ValueError("El período del RSI debe ser positivo")
 
-    changes = close.diff()
-    average_gain = changes.clip(lower=0).ewm(
-        alpha=1 / period, min_periods=period, adjust=False
-    ).mean()
-    average_loss = -changes.clip(upper=0).ewm(
-        alpha=1 / period, min_periods=period, adjust=False
-    ).mean()
-    relative_strength = average_gain / average_loss
-    rsi = 100 - 100 / (1 + relative_strength)
-    return rsi.where(average_loss.ne(0), 100.0)
+    values = talib.RSI(close.to_numpy(dtype="float64"), timeperiod=period)
+    return pd.Series(values, index=close.index, name="rsi")
 
 
 def build_signals(
     candles: pd.DataFrame,
 ) -> tuple[pd.Series, pd.Series]:
-    """Build long entries from a confirmed 4h RSI(10) oversold signal."""
+    """Enter long on the candle after 4h RSI(14) reaches 10 or lower."""
     rsi = calculate_rsi(candles["close"], period=RSI_PERIOD)
     # A candle's RSI is only known at its close, so enter on the following candle.
-    long_entries = rsi.lt(ENTRY_RSI_THRESHOLD).shift(1, fill_value=False)
+    long_entries = rsi.le(ENTRY_RSI_THRESHOLD).shift(1, fill_value=False)
     return rsi, long_entries
 
 
@@ -213,7 +330,7 @@ def create_portfolio(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Backtest long RSI(10) 4h en BTCUSDT USDⓈ-M de Binance "
+            "Backtest long RSI(14) 4h en BTCUSDT USDⓈ-M de Binance "
             "con vectorbt."
         )
     )
@@ -275,6 +392,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path("backtest_results.csv"),
         help="CSV de velas, señales y equity",
     )
+    parser.add_argument(
+        "--cache-db",
+        type=Path,
+        default=DEFAULT_CACHE_DB,
+        help=f"Base SQLite de velas (por defecto: {DEFAULT_CACHE_DB})",
+    )
     return parser
 
 
@@ -286,15 +409,23 @@ def main() -> int:
         raise ValueError("--exposure debe estar entre 0 y 1 (sin apalancamiento)")
     if args.fee < 0 or args.slippage < 0:
         raise ValueError("--fee y --slippage no pueden ser negativos")
-    if not 0 < args.tp1 < args.tp2 < args.tp3:
+    take_profits_pct = (args.tp1, args.tp2, args.tp3)
+    if not all(math.isfinite(target) for target in take_profits_pct) or not (
+        0 < args.tp1 < args.tp2 < args.tp3
+    ):
         raise ValueError("--tp1, --tp2 y --tp3 deben ser positivos y crecientes")
 
     start = parse_utc(args.start)
     end = parse_utc(args.end) if args.end else datetime.now(timezone.utc)
     symbol = args.symbol.upper()
 
-    print(f"Descargando {symbol} {TIMEFRAME} USDⓈ-M desde Binance...")
-    candles = download_klines(symbol, TIMEFRAME, start, end)
+    print(
+        f"Leyendo {symbol} {TIMEFRAME} desde SQLite y descargando velas faltantes "
+        "de Binance..."
+    )
+    candles = load_cached_klines(
+        symbol, TIMEFRAME, start, end, args.cache_db
+    )
     rsi, long_entries = build_signals(candles)
     portfolio = create_portfolio(
         candles,
@@ -304,7 +435,7 @@ def main() -> int:
         fee=args.fee,
         slippage=args.slippage,
         frequency=pandas_frequency(TIMEFRAME),
-        take_profits=(args.tp1 / 100, args.tp2 / 100, args.tp3 / 100),
+        take_profits=tuple(target / 100 for target in take_profits_pct),
     )
 
     result = candles.copy()
@@ -320,12 +451,13 @@ def main() -> int:
         f"({candles.index[0]} — {candles.index[-1]})"
     )
     print(
-        f"Entrada: RSI({RSI_PERIOD}) {TIMEFRAME} < {ENTRY_RSI_THRESHOLD}; "
+        f"Entrada: RSI({RSI_PERIOD}) {TIMEFRAME} <= {ENTRY_RSI_THRESHOLD}; "
         f"stop-loss: -{STOP_LOSS:.0%}; "
         f"TP1/TP2/TP3: {args.tp1:g}%/{args.tp2:g}%/{args.tp3:g}% "
-        "(1/3 de la posición cada uno); exposición total: {args.exposure:.0%}"
+        f"(1/3 de la posición cada uno); exposición total: {args.exposure:.0%}"
     )
     print(f"Resultados CSV: {args.output}")
+    print(f"Cache SQLite: {args.cache_db}")
     print("\nEstadísticas vectorbt:")
     print(portfolio.stats(group_by=True).to_string())
     return 0
@@ -334,6 +466,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (requests.RequestException, ValueError, RuntimeError) as error:
+    except (requests.RequestException, sqlite3.Error, ValueError, RuntimeError) as error:
         print(f"Error: {error}", file=sys.stderr)
         raise SystemExit(1) from error
