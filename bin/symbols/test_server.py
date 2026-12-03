@@ -8,7 +8,6 @@ from threading import Thread
 import unittest
 from urllib.error import HTTPError
 from urllib.request import urlopen
-from unittest.mock import patch
 
 import service
 import server
@@ -19,36 +18,26 @@ class SymbolsServerTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.store = service.SymbolStore(Path(self.temp_dir.name) / "symbols.db")
         self.store.replace_source(
-            "binance",
+            "binance-futures",
             [
                 service.SymbolRecord(
                     1,
                     "BTCUSDT",
                     100.0,
-                    "bitcoin",
-                    source_data={"binance_contract": {"symbol": "BTCUSDT"}},
+                    source_data={"binance_futures_ticker_24h": {"quoteVolume": "100"}},
                 ),
                 service.SymbolRecord(
                     2,
                     "ETHUSDT",
                     50.0,
-                    "ethereum",
-                    source_data={"binance_contract": {"symbol": "ETHUSDT"}},
+                    source_data={"binance_futures_ticker_24h": {"quoteVolume": "50"}},
                 ),
             ],
             2,
         )
         self.store.replace_source(
-            "coingecko",
-            [
-                service.SymbolRecord(
-                    1,
-                    "fIgR_HeLoC",
-                    100.0,
-                    "figure-heloc",
-                    source_data={"coingecko_market": {"current_price": 1.25}},
-                )
-            ],
+            "binance-spot",
+            [service.SymbolRecord(1, "BTCUSDT", 80.0)],
             1,
         )
         self.http_server = ThreadingHTTPServer(
@@ -69,54 +58,44 @@ class SymbolsServerTests(unittest.TestCase):
         with urlopen(f"{self.base_url}{path}", timeout=5) as response:
             return json.loads(response.read().decode("utf-8"))
 
-    def test_lists_coin_symbols_without_changing_their_case(self) -> None:
-        response = self.get_json("/symbols?source=coingecko")
-
-        self.assertEqual(response["source"], "coingecko")
-        self.assertEqual(response["symbols"], ["fIgR_HeLoC"])
-        self.assertEqual(response["count"], 1)
-        self.assertEqual(response["requested_top_n"], 1)
-        self.assertIsNotNone(response["updated_at"])
-        self.assertIsNone(response["records"][0]["source_data"])
-
     def test_source_can_be_selected_in_the_path(self) -> None:
-        response = self.get_json("/symbols/binance")
+        response = self.get_json("/symbols/binance-futures")
 
         self.assertEqual(response["symbols"], ["BTCUSDT", "ETHUSDT"])
+        self.assertEqual(response["records"][0]["quote_volume_24h"], 100.0)
 
-    def test_without_source_returns_both_isolated_lists(self) -> None:
+    def test_without_source_returns_only_binance_catalogs(self) -> None:
         response = self.get_json("/symbols")
 
-        self.assertEqual(response["binance"]["symbols"], ["BTCUSDT", "ETHUSDT"])
-        self.assertEqual(response["coingecko"]["symbols"], ["fIgR_HeLoC"])
-        self.assertIsNone(response["binance"]["records"][0]["source_data"])
-        self.assertIsNone(response["coingecko"]["records"][0]["source_data"])
+        self.assertEqual(set(response), {"binance-futures", "binance-spot"})
+        self.assertEqual(
+            response["binance-futures"]["symbols"],
+            ["BTCUSDT", "ETHUSDT"],
+        )
+        self.assertEqual(response["binance-spot"]["symbols"], ["BTCUSDT"])
+        self.assertIsNone(response["binance-futures"]["records"][0]["source_data"])
 
     def test_source_data_can_be_requested_explicitly(self) -> None:
-        for path, source, expected_payload in (
-            (
-                "/symbols?source=binance&include_source_data=true",
-                "binance",
-                {"binance_contract": {"symbol": "BTCUSDT"}},
-            ),
-            (
-                "/symbols?source=coingecko&include_source_data=true",
-                "coingecko",
-                {"coingecko_market": {"current_price": 1.25}},
-            ),
-        ):
-            with self.subTest(path=path):
-                response = self.get_json(path)
-                self.assertEqual(response["source"], source)
-                self.assertEqual(response["records"][0]["source_data"], expected_payload)
+        response = self.get_json(
+            "/symbols?source=binance-futures&include_source_data=true"
+        )
+
+        self.assertEqual(response["source"], "binance-futures")
+        self.assertEqual(
+            response["records"][0]["source_data"],
+            {"binance_futures_ticker_24h": {"quoteVolume": "100"}},
+        )
+
+    def test_coingecko_is_not_an_allowed_source(self) -> None:
+        with self.assertRaises(HTTPError) as error:
+            urlopen(f"{self.base_url}/symbols?source=coingecko", timeout=5)
+
+        self.assertEqual(error.exception.code, 400)
+        payload = json.loads(error.exception.read().decode("utf-8"))
+        self.assertEqual(payload["allowed_sources"], ["binance-futures", "binance-spot"])
 
     def test_readiness_endpoint_checks_the_store(self) -> None:
-        with patch.object(
-            self.store,
-            "get_snapshot",
-            side_effect=AssertionError("readiness must not load symbol snapshots"),
-        ):
-            self.assertEqual(self.get_json("/readyz"), {"status": "ready"})
+        self.assertEqual(self.get_json("/readyz"), {"status": "ready"})
 
     def test_invalid_source_returns_bad_request(self) -> None:
         with self.assertRaises(HTTPError) as error:

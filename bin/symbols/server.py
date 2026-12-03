@@ -13,12 +13,12 @@ import sqlite3
 import sys
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from service import SymbolStore, load_dotenv
+from service import SYMBOL_SOURCES, SymbolStore, load_dotenv
 
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8790
-SOURCES = ("binance", "coingecko")
+SOURCES = SYMBOL_SOURCES
 logger = logging.getLogger("symbols.http")
 
 

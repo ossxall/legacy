@@ -53,7 +53,8 @@ pub fn create_with_target(
     coingecko_target: Option<CoinGeckoTarget>,
 ) -> Result<Arc<dyn CandleSource>> {
     match source {
-        "binance" => Ok(Arc::new(binance::BinanceSource::new(config)?)),
+        "binance" | "binance-futures" => Ok(Arc::new(binance::BinanceSource::new(config)?)),
+        "binance-spot" => Ok(Arc::new(binance::BinanceSource::new_spot(config)?)),
         "twelvedata" => Ok(Arc::new(twelvedata::TwelveDataSource::new(config)?)),
         "coingecko" => Ok(Arc::new(coingecko::CoinGeckoSource::new_with_target(
             config,
@@ -61,7 +62,7 @@ pub fn create_with_target(
             coingecko_target.as_ref(),
         )?)),
         source => bail!(
-            "unsupported source {source:?}; available sources: binance, twelvedata, coingecko"
+            "unsupported source {source:?}; available sources: binance, binance-futures, binance-spot, twelvedata, coingecko"
         ),
     }
 }

@@ -17,18 +17,26 @@ use tokio::time::{sleep, timeout};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::warn;
 
-const BINANCE_REST_URL: &str = "https://fapi.binance.com/fapi/v1/klines";
-const BINANCE_WS_URL: &str = "wss://fstream.binance.com/market/ws";
-const REST_PAGE_LIMIT: usize = 1500;
+const BINANCE_FUTURES_REST_URL: &str = "https://fapi.binance.com/fapi/v1/klines";
+const BINANCE_FUTURES_WS_URL: &str = "wss://fstream.binance.com/market/ws";
+const BINANCE_SPOT_REST_URL: &str = "https://api.binance.com/api/v3/klines";
+const BINANCE_SPOT_WS_URL: &str = "wss://stream.binance.com:9443/ws";
+const BINANCE_FUTURES_PAGE_LIMIT: usize = 1500;
+const BINANCE_SPOT_PAGE_LIMIT: usize = 1000;
 const MAX_BACKOFF_SECS: u64 = 60;
 
 pub struct BinanceSource {
     client: Client,
     ws_connect_timeout: Duration,
+    source_name: &'static str,
+    rest_url: &'static str,
+    ws_url: &'static str,
+    rest_page_limit: usize,
 }
 
 impl BinanceSource {
     pub fn new(config: &Config) -> Result<Self> {
+        let (source_name, rest_url, ws_url, rest_page_limit) = endpoints_for_source(&config.source);
         let client = Client::builder()
             .timeout(Duration::from_secs(config.rest_timeout_secs))
             .user_agent("OHLCVCollector-Rust/1.0")
@@ -37,6 +45,10 @@ impl BinanceSource {
         Ok(Self {
             client,
             ws_connect_timeout: Duration::from_secs(config.ws_connect_timeout_secs),
+            source_name,
+            rest_url,
+            ws_url,
+            rest_page_limit,
         })
     }
 
@@ -50,12 +62,12 @@ impl BinanceSource {
         loop {
             let response = self
                 .client
-                .get(BINANCE_REST_URL)
+                .get(self.rest_url)
                 .query(&[("symbol", symbol), ("interval", SOURCE_INTERVAL)])
                 .query(&[
                     ("startTime", start_ms.to_string()),
                     ("endTime", end_ms.to_string()),
-                    ("limit", REST_PAGE_LIMIT.to_string()),
+                    ("limit", self.rest_page_limit.to_string()),
                 ])
                 .send()
                 .await
@@ -99,7 +111,7 @@ impl BinanceSource {
 
 impl CandleSource for BinanceSource {
     fn name(&self) -> &'static str {
-        "binance"
+        self.source_name
     }
 
     fn fetch_candles<'a>(
@@ -137,7 +149,7 @@ impl CandleSource for BinanceSource {
                     bail!("Binance REST cursor did not advance");
                 }
                 cursor = next_cursor;
-                if rows.len() < REST_PAGE_LIMIT {
+                if rows.len() < self.rest_page_limit {
                     break;
                 }
             }
@@ -150,11 +162,7 @@ impl CandleSource for BinanceSource {
         symbol: &'a str,
     ) -> BoxFuture<'a, Result<BoxStream<'a, Result<Candle>>>> {
         Box::pin(async move {
-            let url = format!(
-                "{}/{}@kline_1m",
-                BINANCE_WS_URL,
-                symbol.to_ascii_lowercase()
-            );
+            let url = format!("{}/{}@kline_1m", self.ws_url, symbol.to_ascii_lowercase());
             let (socket, _) = timeout(self.ws_connect_timeout, connect_async(url))
                 .await
                 .context("Binance WebSocket connection timed out")?
@@ -187,6 +195,29 @@ impl CandleSource for BinanceSource {
             });
             Ok(Box::pin(stream) as BoxStream<'a, Result<Candle>>)
         })
+    }
+}
+
+fn endpoints_for_source(source: &str) -> (&'static str, &'static str, &'static str, usize) {
+    match source {
+        "binance-spot" => (
+            "binance-spot",
+            BINANCE_SPOT_REST_URL,
+            BINANCE_SPOT_WS_URL,
+            BINANCE_SPOT_PAGE_LIMIT,
+        ),
+        "binance-futures" => (
+            "binance-futures",
+            BINANCE_FUTURES_REST_URL,
+            BINANCE_FUTURES_WS_URL,
+            BINANCE_FUTURES_PAGE_LIMIT,
+        ),
+        _ => (
+            "binance",
+            BINANCE_FUTURES_REST_URL,
+            BINANCE_FUTURES_WS_URL,
+            BINANCE_FUTURES_PAGE_LIMIT,
+        ),
     }
 }
 
@@ -285,6 +316,37 @@ fn decimal_value(value: &Value) -> Result<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selects_distinct_spot_and_futures_endpoints() {
+        assert_eq!(
+            endpoints_for_source("binance-futures"),
+            (
+                "binance-futures",
+                BINANCE_FUTURES_REST_URL,
+                BINANCE_FUTURES_WS_URL,
+                BINANCE_FUTURES_PAGE_LIMIT,
+            )
+        );
+        assert_eq!(
+            endpoints_for_source("binance-spot"),
+            (
+                "binance-spot",
+                BINANCE_SPOT_REST_URL,
+                BINANCE_SPOT_WS_URL,
+                BINANCE_SPOT_PAGE_LIMIT,
+            )
+        );
+        assert_eq!(
+            endpoints_for_source("binance"),
+            (
+                "binance",
+                BINANCE_FUTURES_REST_URL,
+                BINANCE_FUTURES_WS_URL,
+                BINANCE_FUTURES_PAGE_LIMIT,
+            )
+        );
+    }
 
     #[test]
     fn parses_binance_kline_to_the_common_normalized_candle() {

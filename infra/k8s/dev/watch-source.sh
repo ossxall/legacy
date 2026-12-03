@@ -5,7 +5,7 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$ROOT_DIR"
 
 last_hash="${1:?Se requiere el hash inicial del código}"
-deployments=(feed-binance-btcusdt feed-binance-adausdt feed-twelvedata-eurusd)
+deployments=(feed-binance-btcusdt feed-binance-adausdt feed-binance-spot-btcusdt feed-twelvedata-eurusd)
 
 deployment_exists() {
   kubectl get deployment "$1" -n default >/dev/null 2>&1

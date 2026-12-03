@@ -729,9 +729,12 @@ fn validate_query(
         .unwrap_or("binance")
         .trim()
         .to_ascii_lowercase();
-    if !matches!(source.as_str(), "binance" | "twelvedata" | "coingecko") {
+    if !matches!(
+        source.as_str(),
+        "binance" | "binance-futures" | "binance-spot" | "twelvedata" | "coingecko"
+    ) {
         return Err(ApiError::bad_request(
-            "unsupported source; use binance, twelvedata, or coingecko",
+            "unsupported source; use binance-futures, binance-spot, twelvedata, or coingecko",
         ));
     }
     let requested_symbol = query.symbol.trim();
@@ -890,7 +893,13 @@ fn status_response(state: AppState, concise: bool) -> Response {
             "mode": "direct-source-api",
             "interval": "1m",
             "address": state.config.address,
-            "supported_sources": ["binance", "twelvedata", "coingecko"],
+            "supported_sources": [
+                "binance",
+                "binance-futures",
+                "binance-spot",
+                "twelvedata",
+                "coingecko"
+            ],
             "supported_timeframes": SUPPORTED_TIMEFRAMES,
         },
         "collector": {
@@ -993,6 +1002,22 @@ mod tests {
         assert_eq!(timeframe, "5m");
         assert_eq!(limit, 12);
         assert!(pool.is_none());
+
+        for source in ["binance-futures", "binance-spot"] {
+            let query = MarketQuery {
+                symbol: "btcusdt".to_string(),
+                timeframe: "1m".to_string(),
+                limit: Some("10".to_string()),
+                source: Some(source.to_owned()),
+                network: None,
+                pool_address: None,
+                provider_id: None,
+                symbol_metadata: None,
+            };
+            let (validated_source, symbol, _, _, _) = validate_query(&query, true).unwrap();
+            assert_eq!(validated_source, source);
+            assert_eq!(symbol, "BTCUSDT");
+        }
 
         let invalid = MarketQuery {
             source: Some("unknown".to_string()),

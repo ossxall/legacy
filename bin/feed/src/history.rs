@@ -18,11 +18,17 @@ pub fn validate_symbol(requested: &str, configured: &str) -> Result<(), String> 
 }
 
 pub fn validate_source(requested: Option<&str>, configured: &str) -> Result<(), String> {
-    if requested
-        .unwrap_or("binance")
-        .trim()
-        .eq_ignore_ascii_case(configured)
-    {
+    let requested = requested.unwrap_or("binance").trim();
+    let configured = configured.trim();
+    let matches_configured = requested.eq_ignore_ascii_case(configured)
+        || matches!(
+            (
+                requested.to_ascii_lowercase().as_str(),
+                configured.to_ascii_lowercase().as_str()
+            ),
+            ("binance", "binance-futures") | ("binance-futures", "binance")
+        );
+    if matches_configured {
         Ok(())
     } else {
         Err(format!("this feed serves source={configured}"))
@@ -108,6 +114,10 @@ mod tests {
         assert!(validate_symbol("ETHUSDT", "BTCUSDT").is_err());
         assert!(validate_source(None, "binance").is_ok());
         assert!(validate_source(Some("binance"), "binance").is_ok());
+        assert!(validate_source(Some("binance-futures"), "binance").is_ok());
+        assert!(validate_source(Some("binance"), "binance-futures").is_ok());
+        assert!(validate_source(Some("binance-spot"), "binance-spot").is_ok());
+        assert!(validate_source(Some("binance"), "binance-spot").is_err());
         assert!(validate_source(Some("TWELVEDATA"), "twelvedata").is_ok());
         assert!(validate_source(None, "twelvedata").is_err());
         assert!(validate_source(Some("other"), "binance").is_err());

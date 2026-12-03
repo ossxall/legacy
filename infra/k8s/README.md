@@ -1,9 +1,9 @@
 # Kubernetes
 
 Los servicios de feed y sus rutas se despliegan en el namespace `default`.
-`base/` contiene la configuración común del servicio. `dev/` configura un
-Deployment por cada combinación `source-symbol`; `prod/` solo prepara la configuración
-común, sin desplegar workloads todavía.
+`base/` contiene la configuración común y el Deployment de `symbols`. `dev/`
+añade los Deployments de `feed` y `market`; `prod/` solo prepara los ConfigMaps,
+sin desplegar workloads ni imágenes de desarrollo.
 
 ## Traefik y URL común
 
@@ -66,8 +66,9 @@ requiere que `source` y `symbol` coincidan con un feed desplegado. El
 en el overlay de producción cuando este incluya sus Deployments y Services.
 Los Deployments `feed-binance-adausdt` y `feed-twelvedata-eurusd` están
 configurados con `replicas: 0`; sus rutas responderán al escalarlos a al menos
-una réplica. El servicio `market` se mantiene activo para atender combinaciones
-sin Deployment dedicado.
+una réplica. `feed-binance-spot-btcusdt` sirve `BTCUSDT` Spot. El servicio
+`market` se mantiene activo para atender combinaciones sin Deployment dedicado,
+incluidos otros pares Binance Spot.
 
 ## Desarrollo
 
@@ -87,8 +88,9 @@ El overlay crea:
 
 | Deployment | Source | Symbol | Service |
 | --- | --- | --- | --- |
-| `feed-binance-btcusdt` | `binance` | `BTCUSDT` | `feed-binance-btcusdt:8788` |
-| `feed-binance-adausdt` | `binance` | `ADAUSDT` | `feed-binance-adausdt:8788` |
+| `feed-binance-btcusdt` | `binance-futures` | `BTCUSDT` | `feed-binance-btcusdt:8788` |
+| `feed-binance-adausdt` | `binance-futures` | `ADAUSDT` | `feed-binance-adausdt:8788` |
+| `feed-binance-spot-btcusdt` | `binance-spot` | `BTCUSDT` | `feed-binance-spot-btcusdt:8788` |
 | `feed-twelvedata-eurusd` | `twelvedata` | `EUR/USD` | `feed-twelvedata-eurusd:8788` |
 | `market` | Dinámico (APIs directas) | Dinámico | `market:8789` |
 
@@ -101,11 +103,12 @@ kubectl create secret generic feed-twelvedata-credentials -n default \
   --from-literal=FEED_TWELVEDATA_API_KEY="$FEED_TWELVEDATA_API_KEY"
 ```
 
-Para usar CoinGecko desde `market`, configura la API key. La UI recupera el
-`provider_id`, `network` y `pool_address` del catálogo `/symbols` y los envía
-con cada solicitud a `feed` y `market`. Feed solo responde si el pool coincide
-con su configuración; Market usa el pool recibido directamente. El mapa manual
-es opcional y queda como fallback para clientes que no envían esos datos:
+Para usar CoinGecko desde `market`, configura la API key. El catálogo
+`/symbols` solo contiene Binance y ya no proporciona metadatos de CoinGecko.
+Los clientes que consultan CoinGecko desde `market` pueden enviar
+`provider_id`, `network` y `pool_address` directamente. Feed solo responde si
+el pool coincide con su configuración; Market usa el pool recibido directamente.
+El mapa manual queda como fallback para clientes que no envían esos datos:
 
 ```bash
 kubectl create secret generic feed-coingecko-credentials -n default \
@@ -115,8 +118,8 @@ kubectl create secret generic market-coingecko-pools -n default \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-El catálogo `/symbols` persiste el ranking de CoinGecko junto con la información
-de pool disponible en CoinGecko Onchain.
+`/symbols` guarda los catálogos de Binance Spot y Futures ordenados por volumen
+cotizado de 24 horas.
 
 Cada Service es `ClusterIP` y se puede consumir dentro del clúster por DNS,
 por ejemplo `http://feed-binance-btcusdt.default:8788` o

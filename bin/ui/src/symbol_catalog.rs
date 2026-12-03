@@ -1,4 +1,8 @@
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use eframe::egui;
 use serde::Deserialize;
@@ -53,15 +57,6 @@ pub struct SymbolChoice {
 }
 
 impl SourceCatalog {
-    fn loading() -> Self {
-        Self {
-            status: CatalogStatus::Loading,
-            symbols: Arc::from([]),
-            records: Arc::from([]),
-            response_payload: None,
-        }
-    }
-
     fn unavailable() -> Self {
         Self {
             status: CatalogStatus::Unavailable,
@@ -163,32 +158,22 @@ impl SourceCatalog {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SymbolCatalog {
-    pub binance: SourceCatalog,
-    pub coingecko: SourceCatalog,
+    pub sources: BTreeMap<String, SourceCatalog>,
 }
 
 impl SymbolCatalog {
     pub fn loading() -> Self {
         Self {
-            binance: SourceCatalog::loading(),
-            coingecko: SourceCatalog::loading(),
+            sources: BTreeMap::new(),
         }
     }
 
     pub fn for_source(&self, source: &str) -> Option<&SourceCatalog> {
-        match source {
-            "binance" => Some(&self.binance),
-            "coingecko" => Some(&self.coingecko),
-            _ => None,
-        }
+        self.sources.get(source)
     }
 
-    fn set_source(&mut self, source: &str, catalog: SourceCatalog) {
-        match source {
-            "binance" => self.binance = catalog,
-            "coingecko" => self.coingecko = catalog,
-            _ => {}
-        }
+    pub fn source_ids(&self) -> impl Iterator<Item = &str> {
+        self.sources.keys().map(String::as_str)
     }
 }
 
@@ -215,102 +200,140 @@ pub async fn run_catalog_worker(
     let mut catalog = SymbolCatalog::loading();
     let mut warned = HashSet::new();
 
-    logger.info(None, "Carga de catálogos Binance y CoinGecko iniciada");
+    logger.info(None, "Carga dinámica de catálogos desde /symbols iniciada");
 
     loop {
-        for source in ["binance", "coingecko"] {
-            let previous = catalog
-                .for_source(source)
-                .expect("catalog source is supported")
-                .clone();
-            let next = match fetch_symbols(&client, &endpoint_url, source).await {
-                Ok(response) if !response.symbols.is_empty() => {
-                    let response_payload = Arc::new(response.payload.clone());
-                    let symbols: Arc<[String]> = response.symbols.into();
-                    let records: Arc<[SymbolMetadata]> = response.records.into();
-                    let recovered = warned.remove(source);
-                    if previous.symbols.as_ref() != symbols.as_ref()
-                        || previous.records.as_ref() != records.as_ref()
-                        || recovered
-                    {
-                        let pool_count = records
-                            .iter()
-                            .filter(|record| {
-                                record.network.is_some() && record.pool_address.is_some()
-                            })
-                            .count();
-                        let message = if source == "coingecko" {
-                            format!(
-                                "Catálogo {source} cargado: {} símbolos, {pool_count} con pool",
-                                symbols.len()
-                            )
-                        } else {
-                            format!("Catálogo {source} cargado: {} símbolos", symbols.len())
-                        };
-                        logger.info(None, message);
-                    }
-                    SourceCatalog::ready(symbols, records, response_payload)
+        let next_catalog = match fetch_catalogs(&client, &endpoint_url).await {
+            Ok(sources) => {
+                if warned.remove("/symbols") {
+                    logger.info(None, "Conexión con /symbols recuperada");
                 }
-                Ok(response) => {
-                    if warned.insert(source) {
-                        logger.warning(
-                            None,
-                            format!("El catálogo de {source} está vacío; revisa su configuración en symbols"),
-                        );
+                let mut next_sources = BTreeMap::new();
+                for (source, next) in sources {
+                    let previous = catalog.for_source(&source);
+                    match next.status {
+                        CatalogStatus::Ready => {
+                            let recovered = warned.remove(&source);
+                            let changed = previous.is_none_or(|previous| {
+                                previous.symbols != next.symbols || previous.records != next.records
+                            });
+                            if changed || recovered {
+                                let pool_count = next
+                                    .records
+                                    .iter()
+                                    .filter(|record| {
+                                        record.network.is_some() && record.pool_address.is_some()
+                                    })
+                                    .count();
+                                logger.info(
+                                    None,
+                                    format!(
+                                        "Catálogo {source} cargado: {} símbolos, {pool_count} con pool",
+                                        next.symbols.len()
+                                    ),
+                                );
+                            }
+                        }
+                        CatalogStatus::Empty => {
+                            if warned.insert(source.clone()) {
+                                logger.warning(
+                                    None,
+                                    format!(
+                                        "El catálogo de {source} está vacío; revisa el servicio symbols"
+                                    ),
+                                );
+                            }
+                        }
+                        _ => {}
                     }
-                    SourceCatalog::empty(Arc::new(response.payload))
+                    next_sources.insert(source, next);
                 }
-                Err(error) => {
-                    if warned.insert(source) {
-                        logger.warning(
-                            None,
-                            format!("No se pudo cargar el catálogo {source}: {error}"),
-                        );
-                    }
-                    if previous.symbols.is_empty() {
-                        SourceCatalog::unavailable()
-                    } else {
-                        SourceCatalog::stale(
-                            previous.symbols,
-                            previous.records,
-                            previous.response_payload,
-                        )
-                    }
+                SymbolCatalog {
+                    sources: next_sources,
                 }
-            };
-
-            catalog.set_source(source, next);
-            if catalog_tx.send_if_modified(|current| {
-                if *current == catalog {
-                    false
-                } else {
-                    *current = catalog.clone();
-                    true
-                }
-            }) {
-                egui_ctx.request_repaint();
             }
+            Err(error) => {
+                if warned.insert("/symbols".to_owned()) {
+                    logger.warning(None, format!("No se pudo cargar /symbols: {error}"));
+                }
+                SymbolCatalog {
+                    sources: catalog
+                        .sources
+                        .iter()
+                        .map(|(source, previous)| {
+                            let stale = if previous.symbols.is_empty() {
+                                SourceCatalog::unavailable()
+                            } else {
+                                SourceCatalog::stale(
+                                    previous.symbols.clone(),
+                                    previous.records.clone(),
+                                    previous.response_payload.clone(),
+                                )
+                            };
+                            (source.clone(), stale)
+                        })
+                        .collect(),
+                }
+            }
+        };
+
+        if catalog_tx.send_if_modified(|current| {
+            if *current == next_catalog {
+                false
+            } else {
+                *current = next_catalog.clone();
+                true
+            }
+        }) {
+            egui_ctx.request_repaint();
         }
+        catalog = next_catalog;
 
         time::sleep(CATALOG_REFRESH_INTERVAL).await;
     }
 }
 
-async fn fetch_symbols(
+async fn fetch_catalogs(
     client: &reqwest::Client,
     endpoint_url: &str,
-    source: &str,
-) -> Result<SymbolsResponse, String> {
+) -> Result<BTreeMap<String, SourceCatalog>, String> {
     let response = client
         .get(endpoint_url)
-        .query(&[("source", source)])
         .send()
         .await
         .map_err(|error| error.to_string())?
         .error_for_status()
         .map_err(|error| error.to_string())?;
     let body = response.text().await.map_err(|error| error.to_string())?;
-    parse_symbols_response(&body, source)
+    parse_symbols_catalog(&body)
+}
+
+fn parse_symbols_catalog(body: &str) -> Result<BTreeMap<String, SourceCatalog>, String> {
+    let payload: Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
+    let Some(sources) = payload.as_object() else {
+        return Err("la respuesta de /symbols debe ser un objeto de fuentes".to_owned());
+    };
+    if sources.is_empty() {
+        return Err("/symbols no devolvió ningún catálogo".to_owned());
+    }
+
+    let mut catalogs = BTreeMap::new();
+    for (source, source_payload) in sources {
+        let response = parse_symbols_response(&source_payload.to_string(), source)
+            .map_err(|error| format!("catálogo {source} no válido: {error}"))?;
+        let response_payload = Arc::new(source_payload.clone());
+        let catalog = if response.symbols.is_empty() {
+            SourceCatalog::empty(response_payload)
+        } else {
+            SourceCatalog::ready(
+                response.symbols.into(),
+                response.records.into(),
+                response_payload,
+            )
+        };
+        catalogs.insert(source.clone(), catalog);
+    }
+    Ok(catalogs)
 }
 
 fn parse_symbols_response(body: &str, expected_source: &str) -> Result<SymbolsResponse, String> {
@@ -319,8 +342,8 @@ fn parse_symbols_response(body: &str, expected_source: &str) -> Result<SymbolsRe
         serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
     if response.source != expected_source {
         return Err(format!(
-            "el endpoint devolvió la fuente «{}» en lugar de «{expected_source}»",
-            response.source,
+            "la clave «{expected_source}» contiene el catálogo «{}»",
+            response.source
         ));
     }
 
@@ -335,15 +358,15 @@ fn parse_symbols_response(body: &str, expected_source: &str) -> Result<SymbolsRe
 
 #[cfg(test)]
 mod tests {
-    use super::{CatalogStatus, SymbolCatalog, parse_symbols_response};
+    use super::{SymbolCatalog, parse_symbols_catalog, parse_symbols_response};
     use serde_json::json;
     use std::sync::Arc;
 
     #[test]
     fn parses_binance_catalog_and_preserves_provider_order_and_duplicates() {
         let symbols = parse_symbols_response(
-            r#"{"source":"binance","count":3,"symbols":["BTCUSDT","ETHUSDT","BTCUSDT"]}"#,
-            "binance",
+            r#"{"source":"binance-futures","count":3,"symbols":["BTCUSDT","ETHUSDT","BTCUSDT"]}"#,
+            "binance-futures",
         )
         .unwrap();
 
@@ -354,7 +377,7 @@ mod tests {
     fn rejects_a_catalog_for_an_unsupported_source() {
         let error = parse_symbols_response(
             r#"{"source":"coingecko","count":1,"symbols":["btc"]}"#,
-            "binance",
+            "binance-futures",
         )
         .unwrap_err();
 
@@ -365,12 +388,35 @@ mod tests {
     fn catalogs_start_in_loading_state() {
         let catalog = SymbolCatalog::loading();
 
-        assert_eq!(catalog.binance.status, CatalogStatus::Loading);
-        assert!(catalog.binance.symbols.is_empty());
-        assert!(catalog.binance.records.is_empty());
-        assert_eq!(catalog.coingecko.status, CatalogStatus::Loading);
-        assert!(catalog.coingecko.symbols.is_empty());
-        assert!(catalog.coingecko.records.is_empty());
+        assert!(catalog.sources.is_empty());
+        assert!(catalog.for_source("binance-futures").is_none());
+        assert!(catalog.for_source("coingecko").is_none());
+    }
+
+    #[test]
+    fn parses_every_catalog_returned_by_the_symbols_endpoint() {
+        let catalogs = parse_symbols_catalog(
+            r#"{
+                "binance-futures":{"source":"binance-futures","count":1,"symbols":["BTCUSDT"]},
+                "binance-spot":{"source":"binance-spot","count":1,"symbols":["BTCUSDC"]},
+                "coingecko":{"source":"coingecko","count":1,"symbols":["btc"]}
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(catalogs["binance-futures"].symbols.as_ref(), ["BTCUSDT"]);
+        assert_eq!(catalogs["binance-spot"].symbols.as_ref(), ["BTCUSDC"]);
+        assert_eq!(catalogs["coingecko"].symbols.as_ref(), ["btc"]);
+    }
+
+    #[test]
+    fn rejects_an_aggregate_catalog_with_a_mismatched_source_key() {
+        let error = parse_symbols_catalog(
+            r#"{"binance-spot":{"source":"binance-futures","count":1,"symbols":["BTCUSDT"]}}"#,
+        )
+        .unwrap_err();
+
+        assert!(error.contains("binance-spot"));
     }
 
     #[test]

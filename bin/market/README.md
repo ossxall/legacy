@@ -8,8 +8,9 @@ tengan un Deployment dedicado de `feed`.
 
 ## API
 
-- `GET /live/market/klines?symbol=BTCUSDT&timeframe=5m&limit=500&source=binance`
-- `WS /live/market/ws?symbol=BTCUSDT&timeframe=5m&source=binance`
+- `GET /live/market/klines?symbol=BTCUSDT&timeframe=5m&limit=500&source=binance-futures`
+- `GET /live/market/klines?symbol=BTCUSDT&timeframe=5m&limit=500&source=binance-spot`
+- `WS /live/market/ws?symbol=BTCUSDT&timeframe=5m&source=binance-spot`
 - `WS /live/market/ws?symbol=FIGR_HELOC&timeframe=4h&source=coingecko&provider_id=figure-heloc`
 - `GET /live/market/health`
 - `GET /live/market/status`
@@ -22,12 +23,13 @@ respuesta directa del proveedor. El historial se devuelve en orden cronológico.
 El WebSocket emite un `snapshot` inicial y luego eventos `candle`. Binance usa
 su WebSocket; Twelve Data y CoinGecko sondean sus APIs REST.
 
-Fuentes admitidas: Binance USDⓈ-M Futures (`binance`), Twelve Data
-(`twelvedata`) y CoinGecko (`coingecko`). CoinGecko requiere una API key. Si
-`/symbols` entrega `network` y `pool_address`, se usa CoinGecko Onchain; si no hay
-pool pero sí `provider_id`, se usa el OHLC de CoinGecko Markets por ID. El mapa
-de pools configurado sigue disponible para clientes antiguos. Los símbolos con
-pool Onchain aceptan todos los timeframes de la API. Los símbolos que solo tienen
+Fuentes admitidas: Binance USDⓈ-M Futures (`binance-futures`, compatible con el
+alias `binance`), Binance Spot (`binance-spot`), Twelve Data (`twelvedata`) y
+CoinGecko (`coingecko`). CoinGecko requiere una API key. `/symbols` solo sirve
+catálogos Binance; para CoinGecko Onchain, el cliente debe enviar `network` y
+`pool_address`, o usar el mapa de pools configurado. Si no hay pool pero sí
+`provider_id`, se usa el OHLC de CoinGecko Markets por ID. Los símbolos con pool
+Onchain aceptan todos los timeframes de la API. Los símbolos que solo tienen
 `provider_id` usan CoinGecko Markets, que solo ofrece velas de 4h; solicitar otro
 timeframe devuelve un error con el símbolo y el intervalo admitido. En WebSocket,
 el error se envía en un mensaje `{"type":"error","error":"..."}`.
@@ -63,8 +65,7 @@ MARKET_COINGECKO_API_KEY=tu_clave_demo
 MARKET_COINGECKO_POOLS='{"ETH":{"network":"eth","pool_address":"0x...","provider_id":"ethereum"},"WETHUSDC":{"network":"eth","pool_address":"0x...","provider_id":"ethereum"}}'
 ```
 
-Las claves del mapa son los símbolos exactos que envían `/symbols` y el cliente.
-`provider_id` es el ID de moneda de CoinGecko usado por el ranking de symbols.
+Las claves del mapa son los símbolos exactos enviados por el cliente.
 Un pool enviado en la solicitud tiene prioridad sobre el mapa. Para monedas sin
 pool, `provider_id` permite consultar el endpoint estándar `/coins/{id}/ohlc`.
 Si no se envía pool ni `provider_id` y tampoco hay una clave configurada,

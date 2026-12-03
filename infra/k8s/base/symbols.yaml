@@ -1,22 +1,4 @@
 apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: symbols-defaults
-  labels:
-    app.kubernetes.io/name: symbols
-data:
-  SYMBOLS_TOP_N: "1000"
-  SYMBOLS_SOURCES: binance,coingecko
-  SYMBOLS_REFRESH_INTERVAL_SECONDS: "604800"
-  SYMBOLS_RETRY_INTERVAL_SECONDS: "300"
-  COINGECKO_REQUEST_DELAY_SECONDS: "2.1"
-  COINGECKO_VS_CURRENCY: usd
-  COINGECKO_API_PLAN: demo
-  SYMBOLS_DB_PATH: /data/symbols.db
-  SYMBOLS_HTTP_HOST: 0.0.0.0
-  SYMBOLS_HTTP_PORT: "8790"
----
-apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: symbols-data
@@ -66,12 +48,6 @@ spec:
           envFrom:
             - configMapRef:
                 name: symbols-defaults
-          env:
-            - name: COINGECKO_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: symbols-credentials
-                  key: COINGECKO_API_KEY
           resources:
             requests:
               cpu: 50m

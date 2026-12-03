@@ -195,6 +195,23 @@ fn validate_pool_metadata(
 
     match (network, pool_address) {
         (None, None) if provider_id.is_none() => Ok(()),
+        (None, None) => {
+            if !source
+                .unwrap_or("binance")
+                .trim()
+                .eq_ignore_ascii_case("coingecko")
+            {
+                return Err(ApiError::bad_request(
+                    "provider_id is only valid for source=coingecko",
+                ));
+            }
+            if provider_id.is_some_and(|id| id.len() > 128) {
+                return Err(ApiError::bad_request("invalid CoinGecko provider_id"));
+            }
+            Err(ApiError::not_found(
+                "this feed has no CoinGecko pool configured for the requested provider",
+            ))
+        }
         (Some(network), Some(pool_address)) => {
             if !source
                 .unwrap_or("binance")
@@ -570,6 +587,11 @@ mod tests {
             )
             .is_ok()
         );
+        let no_pool =
+            validate_pool_metadata(Some("coingecko"), None, None, Some("figure-heloc"), &config)
+                .unwrap_err();
+        assert_eq!(no_pool.status, StatusCode::NOT_FOUND);
+
         let error = validate_pool_metadata(
             Some("coingecko"),
             Some("eth"),

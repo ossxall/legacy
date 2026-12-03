@@ -28,26 +28,25 @@ la UI solicita historial y WebSocket automáticamente a `/live/market`. El fallb
 deriva del host de `UI_FEED_URL`; define `UI_MARKET_URL` o
 `UI_MARKET_WEBSOCKET_URL` solo si `market` usa otro host. `UI_SYMBOLS_URL`
 apunta al endpoint JSON base de `symbols`; la UI
-consulta `/symbols?source=binance` y `/symbols?source=coingecko`. Por defecto
-es `http://127.0.0.1:8790/symbols`. Al ejecutar la UI
+consulta `GET /symbols` y construye los catálogos a partir de las fuentes que
+devuelve el JSON, sin una lista fija de catálogos. Por defecto usa
+`http://127.0.0.1:8790/symbols`. Al ejecutar la UI
 fuera del clúster, expón el servicio con
 `kubectl port-forward service/symbols 8790:8790`; la UI consulta el catálogo en
-segundo plano y lo actualiza cada minuto. El selector muestra el catálogo
-completo que devuelve cada source: contratos activos de Binance y monedas
-ordenadas por capitalización de CoinGecko. Si CoinGecko contiene tickers
-duplicados, el selector los distingue por `provider_id` y conserva los metadatos
-de la moneda elegida. Twelve Data conserva su símbolo configurado localmente.
-Para CoinGecko, la UI envía a `/live/feed` y `/live/market` la red, dirección de
-pool e ID de proveedor que recibió en `records` de `/symbols`. Feed usa el pool
-si coincide con su configuración; Market lo usa directamente.
+segundo plano y lo actualiza cada minuto. El selector ofrece los catálogos
+devueltos que tienen un feed disponible; Binance Futures usa `binance-futures`
+(compatible con el alias `binance`) y Binance Spot usa `binance-spot`. En Kubernetes,
+`BTCUSDT` Spot tiene un feed dedicado y los demás pares usan el fallback de
+`market`. Los catálogos Binance se ordenan por volumen cotizado de las últimas
+24 horas. Twelve Data conserva su símbolo configurado localmente.
 En Minikube, Traefik publica el endpoint `/symbols` sobre el mismo host que
 `/live/feed`; configura `UI_SYMBOLS_URL` con ese host.
 La UI carga opcionalmente `.env` desde la raíz del proyecto y
 `bin/ui/.env` y `bin/ui/.env.dev`, en ese orden; los archivos locales tienen
 prioridad sobre el de la raíz, y las variables exportadas en el entorno tienen
 prioridad sobre todos los archivos. `bin/ui/.env.dev` es adecuado para la
-configuración local y no se versiona. La UI permite elegir Binance, CoinGecko o
-Twelve Data. Los catálogos pueden incluir pares sin un feed dedicado; la UI los
+configuración local y no se versiona. La UI permite elegir Binance o Twelve
+Data. Los catálogos pueden incluir pares sin un feed dedicado; la UI los
 consulta mediante Market. Las consultas sin feed disponible ni fallback en
 market aparecerán como errores de red en «Estado y logs». En el overlay
 Kubernetes actual, Twelve Data

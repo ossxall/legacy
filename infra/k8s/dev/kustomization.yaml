@@ -8,5 +8,6 @@ resources:
   - feed-routes.yaml
   - feed-binance-btcusdt.yaml
   - feed-binance-adausdt.yaml
+  - feed-binance-spot-btcusdt.yaml
   - feed-twelvedata-eurusd.yaml
   - market.yaml

@@ -39,12 +39,14 @@ pub trait CandleSource: Send + Sync {
 
 pub fn create(config: &Config) -> Result<Arc<dyn CandleSource>> {
     match config.source.as_str() {
-        "binance" => Ok(Arc::new(binance::BinanceSource::new(config)?)),
+        "binance" | "binance-futures" | "binance-spot" => {
+            Ok(Arc::new(binance::BinanceSource::new(config)?))
+        }
         "twelvedata" => Ok(Arc::new(twelvedata::TwelveDataSource::new(config)?)),
         "coingecko" => Ok(Arc::new(coingecko::CoinGeckoSource::new(config)?)),
         source => {
             bail!(
-                "unsupported FEED_SOURCE {source:?}; available sources: binance, twelvedata, coingecko"
+                "unsupported FEED_SOURCE {source:?}; available sources: binance, binance-futures, binance-spot, twelvedata, coingecko"
             )
         }
     }

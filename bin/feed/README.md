@@ -5,13 +5,14 @@ atiende **un solo par source-symbol**; todos los despliegues usan la misma
 imagen. El símbolo se selecciona con `FEED_SYMBOL`; no se descarga el intervalo
 pedido por el cliente: las fuentes entregan velas `1m` y los intervalos
 mayores se resamplean desde esas velas. Las fuentes disponibles son Binance
-USDⓈ-M Futures (`binance`), Twelve Data (`twelvedata`) y CoinGecko Onchain
+USDⓈ-M Futures (`binance-futures`, con `binance` como alias compatible),
+Binance Spot (`binance-spot`), Twelve Data (`twelvedata`) y CoinGecko Onchain
 (`coingecko`).
 
 ## API
 
-- `GET /live/feed/klines?symbol=BTCUSDT&timeframe=5m&limit=500&source=binance`
-- `WS /live/feed/ws?symbol=BTCUSDT&timeframe=5m&source=binance`
+- `GET /live/feed/klines?symbol=BTCUSDT&timeframe=5m&limit=500&source=binance-futures`
+- `WS /live/feed/ws?symbol=BTCUSDT&timeframe=5m&source=binance-spot`
 - `GET /live/feed/health`
 - `GET /live/feed/status`
 - `GET /livez` y `GET /readyz` para probes de Kubernetes
@@ -21,12 +22,14 @@ Timeframes: `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `8h`,
 `12h`, `1d`, `3d`, `1w` y `1M`. El historial devuelve velas en orden
 cronológico ascendente. Los agregados solo se marcan cerrados si tienen todas
 las velas fuente cerradas.
-Para CoinGecko, la UI envía también `provider_id`, `network` y `pool_address`
-desde `/symbols`; este feed solo sirve el pool que coincide con su configuración.
-Si no coincide, responde 404 para que la UI pruebe el fallback de Market.
+`/symbols` solo proporciona catálogos Binance. Para CoinGecko, configura
+`network` y `pool_address` en este proceso; el feed solo sirve el pool que
+coincide con su configuración. Si no coincide, responde 404 para que el cliente
+pruebe el fallback de Market.
 
 El WebSocket del feed envía un mensaje `snapshot` al conectar y luego mensajes
-`candle` al recibir actualizaciones de la fuente. Binance usa su stream WebSocket;
+`candle` al recibir actualizaciones de la fuente. Futures y Spot usan sus
+respectivos streams WebSocket y endpoints REST de klines;
 Twelve Data sondea su endpoint REST de series temporales cada
 `FEED_REST_REPAIR_INTERVAL`, consultando una ventana móvil de 30 minutos para
 tolerar retrasos del proveedor. Las respuestas “no data” se tratan como una
@@ -53,7 +56,7 @@ cero.
 
 | Variable | Predeterminado | Uso |
 | --- | --- | --- |
-| `FEED_SOURCE` | `binance` | `binance`, `twelvedata` o `coingecko` |
+| `FEED_SOURCE` | `binance` | `binance`, `binance-futures`, `binance-spot`, `twelvedata` o `coingecko` |
 | `FEED_SYMBOL` | `BTCUSDT` | Etiqueta del mercado que sirve este proceso (p. ej. `WETHUSDC` para CoinGecko) |
 | `FEED_TWELVEDATA_API_KEY` | — | API key obligatoria para `FEED_SOURCE=twelvedata` |
 | `FEED_COINGECKO_API_KEY` | — | API key obligatoria para `FEED_SOURCE=coingecko` |
@@ -113,8 +116,9 @@ FEED_COINGECKO_POOL_ADDRESS=0x...
 ## Kubernetes
 
 Los manifiestos Kustomize están en `infra/k8s/`: `dev/` crea instancias
-independientes para `binance/BTCUSDT`, `binance/ADAUSDT` y
-`twelvedata/EUR/USD`, cada una con su Deployment y Service. Twelve Data lee
+independientes para `binance-futures/BTCUSDT`, `binance-futures/ADAUSDT`,
+`binance-spot/BTCUSDT` y `twelvedata/EUR/USD`, cada una con su Deployment y
+Service. Twelve Data lee
 `FEED_TWELVEDATA_API_KEY` desde el Secret `feed-twelvedata-credentials`.
 Todos los recursos usan el namespace `default`.
 `base/` guarda la configuración común; `prod/` no despliega workloads todavía. Consulta

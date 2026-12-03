@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: symbols-defaults
+  labels:
+    app.kubernetes.io/name: symbols
+data:
+  SYMBOLS_SOURCES: binance-futures,binance-spot
+  SYMBOLS_REFRESH_INTERVAL_SECONDS: "604800"
+  SYMBOLS_RETRY_INTERVAL_SECONDS: "300"
+  SYMBOLS_DB_PATH: /data/symbols.db
+  SYMBOLS_HTTP_HOST: 0.0.0.0
+  SYMBOLS_HTTP_PORT: "8790"

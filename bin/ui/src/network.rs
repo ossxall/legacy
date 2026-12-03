@@ -705,12 +705,22 @@ fn query_encode(value: &str) -> String {
 
 fn live_event_matches(envelope: &WsEnvelope<'_>, key: &FeedKey) -> bool {
     matches!(envelope.message_type, Some("snapshot" | "candle"))
-        && envelope.source.is_none_or(|source| source == key.source)
+        && envelope
+            .source
+            .is_none_or(|source| feed_sources_match(source, &key.source))
         && envelope.symbol.is_none_or(|symbol| symbol == key.symbol)
         && envelope
             .timeframe
             .is_none_or(|timeframe| timeframe == key.timeframe)
         && envelope.data.is_some()
+}
+
+fn feed_sources_match(envelope_source: &str, requested_source: &str) -> bool {
+    envelope_source == requested_source
+        || matches!(
+            (envelope_source, requested_source),
+            ("binance", "binance-futures") | ("binance-futures", "binance")
+        )
 }
 
 fn send_status(
@@ -771,6 +781,12 @@ mod tests {
             assert!(live_event_matches(&envelope, &test_key()));
             assert!(envelope.data.unwrap().get().contains("open_time"));
         }
+
+        let legacy_futures_message = r#"{"type":"candle","source":"binance","symbol":"BTCUSDT","timeframe":"1m","data":{"open_time":60000}}"#;
+        let envelope = serde_json::from_str::<WsEnvelope<'_>>(legacy_futures_message).unwrap();
+        let mut futures_key = test_key();
+        futures_key.source = "binance-futures".to_owned();
+        assert!(live_event_matches(&envelope, &futures_key));
     }
 
     #[test]

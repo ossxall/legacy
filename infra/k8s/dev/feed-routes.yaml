@@ -12,14 +12,29 @@ spec:
         - name: market
           port: 8789
     - kind: Rule
+      match: PathPrefix(`/live/feed`) && Query(`source`, `binance-futures`) && Query(`symbol`, `BTCUSDT`)
+      services:
+        - name: feed-binance-btcusdt
+          port: 8788
+    - kind: Rule
       match: PathPrefix(`/live/feed`) && Query(`source`, `binance`) && Query(`symbol`, `BTCUSDT`)
       services:
         - name: feed-binance-btcusdt
           port: 8788
     - kind: Rule
+      match: PathPrefix(`/live/feed`) && Query(`source`, `binance-futures`) && Query(`symbol`, `ADAUSDT`)
+      services:
+        - name: feed-binance-adausdt
+          port: 8788
+    - kind: Rule
       match: PathPrefix(`/live/feed`) && Query(`source`, `binance`) && Query(`symbol`, `ADAUSDT`)
       services:
         - name: feed-binance-adausdt
+          port: 8788
+    - kind: Rule
+      match: PathPrefix(`/live/feed`) && Query(`source`, `binance-spot`) && Query(`symbol`, `BTCUSDT`)
+      services:
+        - name: feed-binance-spot-btcusdt
           port: 8788
     - kind: Rule
       match: PathPrefix(`/live/feed`) && Query(`source`, `twelvedata`) && Query(`symbol`, `EUR/USD`)

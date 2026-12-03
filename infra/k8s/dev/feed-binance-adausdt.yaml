@@ -37,7 +37,7 @@ spec:
                 name: feed-defaults
           env:
             - name: FEED_SOURCE
-              value: binance
+              value: binance-futures
             - name: FEED_SYMBOL
               value: ADAUSDT
           resources:
