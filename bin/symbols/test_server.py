@@ -8,6 +8,7 @@ from threading import Thread
 import unittest
 from urllib.error import HTTPError
 from urllib.request import urlopen
+from unittest.mock import patch
 
 import service
 import server
@@ -16,8 +17,8 @@ import server
 class SymbolsServerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
-        store = service.SymbolStore(Path(self.temp_dir.name) / "symbols.db")
-        store.replace_source(
+        self.store = service.SymbolStore(Path(self.temp_dir.name) / "symbols.db")
+        self.store.replace_source(
             "binance",
             [
                 service.SymbolRecord(
@@ -37,7 +38,7 @@ class SymbolsServerTests(unittest.TestCase):
             ],
             2,
         )
-        store.replace_source(
+        self.store.replace_source(
             "coingecko",
             [
                 service.SymbolRecord(
@@ -52,7 +53,7 @@ class SymbolsServerTests(unittest.TestCase):
         )
         self.http_server = ThreadingHTTPServer(
             ("127.0.0.1", 0),
-            server.make_handler(store),
+            server.make_handler(self.store),
         )
         self.thread = Thread(target=self.http_server.serve_forever, daemon=True)
         self.thread.start()
@@ -76,10 +77,7 @@ class SymbolsServerTests(unittest.TestCase):
         self.assertEqual(response["count"], 1)
         self.assertEqual(response["requested_top_n"], 1)
         self.assertIsNotNone(response["updated_at"])
-        self.assertEqual(
-            response["records"][0]["source_data"],
-            {"coingecko_market": {"current_price": 1.25}},
-        )
+        self.assertIsNone(response["records"][0]["source_data"])
 
     def test_source_can_be_selected_in_the_path(self) -> None:
         response = self.get_json("/symbols/binance")
@@ -91,34 +89,18 @@ class SymbolsServerTests(unittest.TestCase):
 
         self.assertEqual(response["binance"]["symbols"], ["BTCUSDT", "ETHUSDT"])
         self.assertEqual(response["coingecko"]["symbols"], ["fIgR_HeLoC"])
-        self.assertEqual(
-            response["binance"]["records"][0]["source_data"],
-            {"binance_contract": {"symbol": "BTCUSDT"}},
-        )
-        self.assertEqual(
-            response["coingecko"]["records"][0]["source_data"],
-            {"coingecko_market": {"current_price": 1.25}},
-        )
+        self.assertIsNone(response["binance"]["records"][0]["source_data"])
+        self.assertIsNone(response["coingecko"]["records"][0]["source_data"])
 
-    def test_all_source_routes_include_the_original_source_payload(self) -> None:
+    def test_source_data_can_be_requested_explicitly(self) -> None:
         for path, source, expected_payload in (
             (
-                "/symbols?source=binance",
+                "/symbols?source=binance&include_source_data=true",
                 "binance",
                 {"binance_contract": {"symbol": "BTCUSDT"}},
             ),
             (
-                "/symbols/binance",
-                "binance",
-                {"binance_contract": {"symbol": "BTCUSDT"}},
-            ),
-            (
-                "/symbols?source=coingecko",
-                "coingecko",
-                {"coingecko_market": {"current_price": 1.25}},
-            ),
-            (
-                "/symbols/coingecko",
+                "/symbols?source=coingecko&include_source_data=true",
                 "coingecko",
                 {"coingecko_market": {"current_price": 1.25}},
             ),
@@ -129,7 +111,12 @@ class SymbolsServerTests(unittest.TestCase):
                 self.assertEqual(response["records"][0]["source_data"], expected_payload)
 
     def test_readiness_endpoint_checks_the_store(self) -> None:
-        self.assertEqual(self.get_json("/readyz"), {"status": "ready"})
+        with patch.object(
+            self.store,
+            "get_snapshot",
+            side_effect=AssertionError("readiness must not load symbol snapshots"),
+        ):
+            self.assertEqual(self.get_json("/readyz"), {"status": "ready"})
 
     def test_invalid_source_returns_bad_request(self) -> None:
         with self.assertRaises(HTTPError) as error:

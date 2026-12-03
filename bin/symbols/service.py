@@ -774,13 +774,24 @@ class SymbolStore:
             ).fetchall()
         return self._source_symbols_from_rows(rows)
 
-    def get_snapshot(self, source: str) -> dict[str, object]:
+    def check_ready(self) -> None:
+        """Check that the SQLite schema is readable without loading symbol payloads."""
+        with closing(sqlite3.connect(self.database_path, timeout=2)) as connection:
+            connection.execute("SELECT 1 FROM symbols LIMIT 1").fetchone()
+            connection.execute("SELECT 1 FROM source_updates LIMIT 1").fetchone()
+
+    def get_snapshot(
+        self,
+        source: str,
+        include_source_data: bool = True,
+    ) -> dict[str, object]:
         with closing(sqlite3.connect(self.database_path, timeout=30)) as connection, connection:
+            columns = "rank, symbol, market_cap, provider_id, network, pool_address"
+            if include_source_data:
+                columns += ", source_data_json"
             rows = connection.execute(
-                """
-                SELECT
-                    rank, symbol, market_cap, provider_id, network, pool_address,
-                    source_data_json
+                f"""
+                SELECT {columns}
                 FROM symbols
                 WHERE source = ?
                 ORDER BY rank
@@ -808,7 +819,11 @@ class SymbolStore:
                     "provider_id": row[3],
                     "network": row[4],
                     "pool_address": row[5],
-                    "source_data": json.loads(row[6]) if row[6] is not None else None,
+                    "source_data": (
+                        json.loads(row[6])
+                        if include_source_data and row[6] is not None
+                        else None
+                    ),
                 }
                 for row in rows
             ],

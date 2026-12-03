@@ -339,6 +339,33 @@ class SymbolStoreTests(unittest.TestCase):
 
             self.assertEqual(snapshot["records"][0]["source_data"], source_data)
 
+    def test_snapshot_can_skip_large_source_data_payloads(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "symbols.db"
+            store = service.SymbolStore(database_path)
+            store.replace_source(
+                "coingecko",
+                [
+                    service.SymbolRecord(
+                        1,
+                        "BTC",
+                        100.0,
+                        "bitcoin",
+                        source_data={"large": "payload"},
+                    )
+                ],
+                1,
+            )
+            with sqlite3.connect(database_path) as connection:
+                connection.execute(
+                    "UPDATE symbols SET source_data_json = 'not-json' WHERE source = 'coingecko'"
+                )
+
+            snapshot = store.get_snapshot("coingecko", include_source_data=False)
+
+            self.assertIsNone(snapshot["records"][0]["source_data"])
+            store.check_ready()
+
     def test_existing_database_is_migrated_with_empty_pool_columns(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             database_path = Path(directory) / "symbols.db"

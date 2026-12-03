@@ -73,7 +73,7 @@ def make_handler(store: SymbolStore) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
-        def _get_source(self, source: str) -> None:
+        def _get_source(self, source: str, include_source_data: bool = False) -> None:
             if source not in SOURCES:
                 self._send_json(
                     400,
@@ -84,7 +84,7 @@ def make_handler(store: SymbolStore) -> type[BaseHTTPRequestHandler]:
                 )
                 return
             try:
-                snapshot = store.get_snapshot(source)
+                snapshot = store.get_snapshot(source, include_source_data=include_source_data)
             except sqlite3.Error:
                 logger.exception("Error leyendo símbolos de SQLite")
                 self._send_json(500, {"error": "no se pudieron leer los símbolos"})
@@ -102,8 +102,7 @@ def make_handler(store: SymbolStore) -> type[BaseHTTPRequestHandler]:
 
             if path == "/readyz":
                 try:
-                    for source in SOURCES:
-                        store.get_snapshot(source)
+                    store.check_ready()
                 except sqlite3.Error:
                     logger.exception("SQLite no está disponible")
                     self._send_json(503, {"status": "not_ready"})
@@ -112,19 +111,40 @@ def make_handler(store: SymbolStore) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/symbols":
-                if set(query) - {"source"}:
+                if set(query) - {"source", "include_source_data"}:
                     self._send_json(400, {"error": "parámetro de consulta no válido"})
                     return
                 requested_sources = query.get("source", [])
                 if len(requested_sources) > 1:
                     self._send_json(400, {"error": "indica una sola fuente"})
                     return
+                include_source_data_values = query.get("include_source_data", [])
+                if len(include_source_data_values) > 1 or (
+                    include_source_data_values
+                    and include_source_data_values[0].lower() not in ("true", "false")
+                ):
+                    self._send_json(
+                        400,
+                        {"error": "include_source_data debe ser true o false"},
+                    )
+                    return
+                include_source_data = (
+                    bool(include_source_data_values)
+                    and include_source_data_values[0].lower() == "true"
+                )
                 if requested_sources:
-                    self._get_source(requested_sources[0])
+                    self._get_source(
+                        requested_sources[0],
+                        include_source_data=include_source_data,
+                    )
                     return
                 try:
                     snapshots = {
-                        source: store.get_snapshot(source) for source in SOURCES
+                        source: store.get_snapshot(
+                            source,
+                            include_source_data=include_source_data,
+                        )
+                        for source in SOURCES
                     }
                 except sqlite3.Error:
                     logger.exception("Error leyendo símbolos de SQLite")

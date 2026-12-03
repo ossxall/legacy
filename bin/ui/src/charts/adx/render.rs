@@ -7,7 +7,7 @@ use egui_plot::{
 use crate::{
     app_log::AppLogger,
     charts::shared::{self, show_waiting},
-    charts::{AdxIndicatorData, ChartIndicatorData, ChartKind, IndicatorSnapshot},
+    charts::{AdxIndicatorData, AdxPoint, ChartIndicatorData, ChartKind, IndicatorSnapshot},
     market::ChartSnapshot,
     theme::{GRID, LIME, TEXT},
 };
@@ -20,12 +20,17 @@ const REVERSAL_COLOR: Color32 = Color32::from_rgb(255, 215, 0);
 const INITIAL_VISIBLE_BARS: usize = 200;
 const ADX_FIRST_BAR: usize = (2 * PERIOD - 1) as usize;
 const WEAK_TREND_LEVEL: f64 = 20.0;
+const DEFAULT_CURVATURE_SAMPLES: usize = 5;
+const MIN_CURVATURE_SAMPLES: usize = 3;
+const MAX_CURVATURE_SAMPLES: usize = 100;
+const FULL_CURVATURE_HEAT_ADX_POINTS: f64 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct AdxChartSettings {
     show_plus_di: bool,
     show_minus_di: bool,
     key_level: f64,
+    curvature_samples: usize,
 }
 
 impl Default for AdxChartSettings {
@@ -34,8 +39,15 @@ impl Default for AdxChartSettings {
             show_plus_di: false,
             show_minus_di: false,
             key_level: 23.0,
+            curvature_samples: DEFAULT_CURVATURE_SAMPLES,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AdxCurvature {
+    deviation_adx: f64,
+    max_deviation_index: Option<usize>,
 }
 
 pub fn show(
@@ -75,7 +87,8 @@ pub fn show(
         return;
     }
 
-    show_latest_values(ui, data, settings);
+    let curvature = calculate_adx_curvature(&data.points, settings.curvature_samples);
+    show_latest_values(ui, data, settings, curvature);
     if data.points.iter().all(|point| point.adx.is_none()) {
         ui.label(
             egui::RichText::new(format!(
@@ -99,6 +112,11 @@ pub fn show(
         .iter()
         .filter_map(|point| point.adx.map(|value| [point.time, value]))
         .collect::<Vec<_>>();
+    let (adx_history, curvature_segment) =
+        split_adx_for_curvature(adx, settings.curvature_samples, curvature);
+    let curvature_line_name = format!("Curvatura ADX · últimos {}", settings.curvature_samples);
+    let curvature_color = curvature
+        .map(|curvature| curvature_heat_color(curvature_heat_strength(curvature.deviation_adx)));
     let plus_di = data
         .points
         .iter()
@@ -172,7 +190,10 @@ pub fn show(
                 .allow_hover(false),
             );
 
-            add_line(plot_ui, "ADX 14", adx, ADX_COLOR);
+            add_line(plot_ui, "ADX 14", adx_history, ADX_COLOR);
+            if let Some(color) = curvature_color {
+                add_line(plot_ui, &curvature_line_name, curvature_segment, color);
+            }
             if settings.show_plus_di {
                 add_line(plot_ui, "+DI 14", plus_di, LIME);
             }
@@ -243,12 +264,35 @@ fn show_settings(
             );
         }
         level_response.on_hover_text("Nivel de referencia ADX, entre 0 y 100");
+
+        ui.label(egui::RichText::new("Curva N").color(ADX_COLOR).small());
+        let curvature_response = ui.add(
+            egui::DragValue::new(&mut settings.curvature_samples)
+                .range(MIN_CURVATURE_SAMPLES..=MAX_CURVATURE_SAMPLES)
+                .speed(1.0),
+        );
+        if curvature_response.drag_stopped() || curvature_response.lost_focus() {
+            logger.info(
+                Some(feed.to_owned()),
+                format!(
+                    "ADX #{chart_id}: muestra de curvatura configurada en {} valores",
+                    settings.curvature_samples
+                ),
+            );
+        }
+        curvature_response
+            .on_hover_text("Número de valores ADX usados para medir la curvatura (entre 3 y 100)");
     });
     ui.ctx()
         .data_mut(|data| data.insert_temp(settings_id, *settings));
 }
 
-fn show_latest_values(ui: &mut egui::Ui, data: &AdxIndicatorData, settings: AdxChartSettings) {
+fn show_latest_values(
+    ui: &mut egui::Ui,
+    data: &AdxIndicatorData,
+    settings: AdxChartSettings,
+    curvature: Option<AdxCurvature>,
+) {
     let latest = data.points.iter().rev().find(|point| point.adx.is_some());
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("ADX 14").color(ADX_COLOR).small());
@@ -299,8 +343,114 @@ fn show_latest_values(ui: &mut egui::Ui, data: &AdxIndicatorData, settings: AdxC
                         .small(),
                 );
             }
+            ui.separator();
+            ui.label(egui::RichText::new(format!("Curva ({})", settings.curvature_samples))
+                .color(GRID)
+                .small());
+            if let Some(curvature) = curvature {
+                let heat = curvature_heat_strength(curvature.deviation_adx);
+                let response = ui.label(
+                    egui::RichText::new(format!("{:+.2} ADX", curvature.deviation_adx))
+                        .color(curvature_heat_color(heat))
+                        .monospace()
+                        .small(),
+                );
+                let mut explanation = format!(
+                    "Desviación vertical máxima respecto a la recta entre los extremos de los últimos {} valores, en puntos ADX. Positivo: arco superior (∩); negativo: arco inferior (∪). El tramo reciente de la línea pasa de morado a rojo y alcanza rojo completo en {:.1} puntos ADX.",
+                    settings.curvature_samples,
+                    FULL_CURVATURE_HEAT_ADX_POINTS,
+                );
+                if let Some(index) = curvature.max_deviation_index {
+                    explanation.push_str(&format!(
+                        " Mayor desviación en el punto {} de {}.",
+                        index + 1,
+                        settings.curvature_samples
+                    ));
+                }
+                response.on_hover_text(explanation);
+            } else {
+                ui.label(egui::RichText::new("—").color(TEXT).small())
+                    .on_hover_text("Se necesitan suficientes valores ADX para calcular la curvatura.");
+            }
         }
     });
+}
+
+fn calculate_adx_curvature(points: &[AdxPoint], sample_count: usize) -> Option<AdxCurvature> {
+    if sample_count < MIN_CURVATURE_SAMPLES {
+        return None;
+    }
+
+    // ADX values are contiguous after their warmup. Walk backward to use only
+    // the configured tail, then scan it again without allocating a temporary Vec.
+    let values = || points.iter().rev().filter_map(|point| point.adx);
+    let newest = values().next()?;
+    let oldest = values().nth(sample_count - 1)?;
+    if !oldest.is_finite() || !newest.is_finite() {
+        return None;
+    }
+
+    // Measure vertical distance in ADX points to avoid mixing bar indices
+    // and ADX values as coordinates with incompatible units.
+    let span = (sample_count - 1) as f64;
+    let adx_change = newest - oldest;
+    let mut max_deviation = 0.0_f64;
+    let mut max_deviation_index = None;
+    for (reverse_index, value) in values().take(sample_count).enumerate() {
+        if !value.is_finite() {
+            return None;
+        }
+        let index = sample_count - 1 - reverse_index;
+        let chord_value = oldest + adx_change * index as f64 / span;
+        let deviation = value - chord_value;
+        let magnitude = deviation.abs();
+        if magnitude > max_deviation.abs()
+            || (magnitude == max_deviation.abs()
+                && max_deviation_index.is_some_and(|previous| index < previous))
+        {
+            max_deviation = deviation;
+            max_deviation_index = Some(index);
+        }
+    }
+
+    Some(AdxCurvature {
+        deviation_adx: max_deviation,
+        max_deviation_index,
+    })
+}
+
+fn curvature_heat_strength(deviation_adx: f64) -> f32 {
+    (deviation_adx.abs() / FULL_CURVATURE_HEAT_ADX_POINTS).clamp(0.0, 1.0) as f32
+}
+
+fn split_adx_for_curvature(
+    mut points: Vec<[f64; 2]>,
+    sample_count: usize,
+    curvature: Option<AdxCurvature>,
+) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
+    if curvature.is_none() || sample_count < MIN_CURVATURE_SAMPLES || points.len() < sample_count {
+        return (points, Vec::new());
+    }
+
+    let start = points.len() - sample_count;
+    let segment = points.split_off(start);
+    if let Some(first_segment_point) = segment.first().copied() {
+        // Keep a shared endpoint so the recolored tail joins the purple history.
+        points.push(first_segment_point);
+    }
+    (points, segment)
+}
+
+fn curvature_heat_color(strength: f32) -> Color32 {
+    let strength = strength.clamp(0.0, 1.0);
+    let channel = |start: u8, end: u8| {
+        (f32::from(start) + (f32::from(end) - f32::from(start)) * strength).round() as u8
+    };
+    Color32::from_rgb(
+        channel(ADX_COLOR.r(), 255),
+        channel(ADX_COLOR.g(), 0),
+        channel(ADX_COLOR.b(), 0),
+    )
 }
 
 fn add_line(
@@ -387,17 +537,109 @@ fn reverse_axis_zoom_drag(
 
 #[cfg(test)]
 mod tests {
-    use super::AdxChartSettings;
+    use eframe::egui::Color32;
+
+    use crate::charts::AdxPoint;
+
+    use super::{
+        ADX_COLOR, AdxChartSettings, AdxCurvature, calculate_adx_curvature, curvature_heat_color,
+        curvature_heat_strength, split_adx_for_curvature,
+    };
 
     #[test]
-    fn directional_lines_default_to_hidden_and_key_level_defaults_to_23() {
+    fn directional_lines_and_curvature_settings_have_expected_defaults() {
         assert_eq!(
             AdxChartSettings::default(),
             AdxChartSettings {
                 show_plus_di: false,
                 show_minus_di: false,
                 key_level: 23.0,
+                curvature_samples: 5,
             }
         );
+    }
+
+    #[test]
+    fn curvature_measures_signed_vertical_deviation_in_adx_points() {
+        let peak = adx_points(&[10.0, 10.0, 12.0, 10.0, 10.0]);
+        let curvature = calculate_adx_curvature(&peak, 5).unwrap();
+        assert_eq!(curvature.deviation_adx, 2.0);
+        assert_eq!(curvature.max_deviation_index, Some(2));
+
+        let trough = adx_points(&[12.0, 10.0, 10.0, 10.0, 12.0]);
+        let curvature = calculate_adx_curvature(&trough, 5).unwrap();
+        assert_eq!(curvature.deviation_adx, -2.0);
+        assert_eq!(curvature.max_deviation_index, Some(1));
+    }
+
+    #[test]
+    fn curvature_uses_only_the_latest_samples_and_returns_zero_for_a_straight_line() {
+        let points = adx_points(&[30.0, 10.0, 11.0, 12.0, 13.0, 14.0]);
+        let curvature = calculate_adx_curvature(&points, 5).unwrap();
+        assert_eq!(curvature.deviation_adx, 0.0);
+        assert_eq!(curvature.max_deviation_index, None);
+    }
+
+    #[test]
+    fn heat_color_moves_from_adx_purple_to_red_as_deviation_grows() {
+        assert_eq!(curvature_heat_strength(0.0), 0.0);
+        assert_eq!(curvature_heat_strength(2.5), 0.5);
+        assert_eq!(curvature_heat_strength(5.0), 1.0);
+        assert_eq!(curvature_heat_strength(-10.0), 1.0);
+
+        assert_eq!(curvature_heat_color(0.0), ADX_COLOR);
+        assert_eq!(curvature_heat_color(1.0), Color32::RED);
+        let midpoint = curvature_heat_color(0.5);
+        assert!(midpoint.r() > ADX_COLOR.r());
+        assert!(midpoint.g() < ADX_COLOR.g());
+        assert!(midpoint.b() < ADX_COLOR.b());
+    }
+
+    #[test]
+    fn curvature_color_segment_covers_the_latest_n_points_and_shares_its_boundary() {
+        let points = (0..6)
+            .map(|index| [index as f64, 10.0 + index as f64])
+            .collect();
+        let curvature = Some(AdxCurvature {
+            deviation_adx: 2.0,
+            max_deviation_index: Some(2),
+        });
+
+        let (history, segment) = split_adx_for_curvature(points, 3, curvature);
+
+        assert_eq!(
+            history,
+            [[0.0, 10.0], [1.0, 11.0], [2.0, 12.0], [3.0, 13.0]]
+        );
+        assert_eq!(segment, [[3.0, 13.0], [4.0, 14.0], [5.0, 15.0]]);
+    }
+
+    #[test]
+    fn adx_line_stays_whole_until_curvature_can_be_measured() {
+        let points = vec![[0.0, 10.0], [1.0, 12.0]];
+        let (history, segment) = split_adx_for_curvature(points.clone(), 5, None);
+
+        assert_eq!(history, points);
+        assert!(segment.is_empty());
+    }
+
+    #[test]
+    fn curvature_requires_at_least_three_available_samples() {
+        let points = adx_points(&[10.0, 12.0]);
+        assert_eq!(calculate_adx_curvature(&points, 2), None);
+        assert_eq!(calculate_adx_curvature(&points, 3), None);
+    }
+
+    fn adx_points(values: &[f64]) -> Vec<AdxPoint> {
+        values
+            .iter()
+            .map(|adx| AdxPoint {
+                time: 0.0,
+                adx: Some(*adx),
+                plus_di: None,
+                minus_di: None,
+                downward_reversal: false,
+            })
+            .collect()
     }
 }

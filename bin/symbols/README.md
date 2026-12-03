@@ -91,15 +91,21 @@ Endpoints:
 - `GET /health`: confirma que el servidor está activo.
 - `GET /readyz`: confirma que SQLite está disponible para consultas.
 
-Las respuestas de símbolos contienen `source`, `count`, `symbols`, `records`,
-`requested_top_n` y `updated_at`. `symbols` mantiene la lista de tickers para
-compatibilidad; `records` incluye para cada elemento su ranking,
+Las respuestas normales de símbolos contienen `source`, `count`, `symbols`,
+`records`, `requested_top_n` y `updated_at`. `symbols` mantiene la lista de
+tickers para compatibilidad; `records` incluye para cada elemento su ranking,
 `market_cap`, `provider_id` y, para CoinGecko, `network` y `pool_address`.
-Cada registro también incluye `source_data`, que contiene los objetos originales
-devueltos por las API (`coingecko_market`, `binance_contract` cuando aplica y
-`coingecko_pools` para CoinGecko). Los campos resumidos existentes se mantienen
-para compatibilidad. Este campo está presente en todas las variantes de `/symbols`,
-tanto en la respuesta conjunta como al consultar cualquiera de las fuentes.
+`source_data` se devuelve como `null` por defecto para no cargar ni serializar
+los payloads originales, que pueden ser grandes. Para solicitarlos explícitamente,
+usa `include_source_data=true` en la ruta de consulta:
+
+```bash
+curl 'http://127.0.0.1:8790/symbols?source=coingecko&include_source_data=true'
+```
+
+La respuesta completa puede consumir mucha memoria y generar decenas de MiB; no
+la uses en comprobaciones de salud ni en clientes que solo necesitan los campos
+resumidos.
 Por ejemplo:
 
 ```bash
