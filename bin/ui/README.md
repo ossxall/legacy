@@ -69,8 +69,8 @@ El catálogo de Charts incluye:
 - **Squeeze Momentum**: momentum, estados de squeeze y divergencias.
 - **ADX · Dirección**: ADX 14 y líneas direccionales opcionales, calculadas desde
   high, low y close.
-- **RSI · Fuerza relativa**: RSI 14 calculado con TA-Lib, con niveles de
-  sobreventa y sobrecompra.
+- **RSI · Fuerza relativa**: RSI 14 calculado con TA-Lib, niveles de sobreventa
+  y sobrecompra, y divergencias alcistas/bajistas marcadas con líneas.
 
 Cada pestaña conserva sus Charts, su feed y sus snapshots. Los cálculos de EMA,
 RSI, ADX y Squeeze se ejecutan fuera del render en un worker de indicadores por

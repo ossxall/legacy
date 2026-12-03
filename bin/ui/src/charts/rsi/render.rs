@@ -4,14 +4,15 @@ use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints};
 use crate::{
     app_log::AppLogger,
     charts::shared::{self, show_waiting},
-    charts::{ChartIndicatorData, ChartKind, IndicatorSnapshot, RsiIndicatorData},
+    charts::{ChartIndicatorData, ChartKind, IndicatorSnapshot, RsiIndicatorData, RsiPoint},
     market::ChartSnapshot,
-    theme::{GRID, MUTED},
+    theme::{GRID, LIME, MUTED},
 };
 
 use super::RSI_PERIOD;
 
 const RSI_COLOR: Color32 = Color32::from_rgb(147, 112, 219);
+const BEARISH_COLOR: Color32 = Color32::from_rgb(255, 0, 0);
 const OVERSOLD: f64 = 33.0;
 const OVERBOUGHT: f64 = 67.0;
 const INITIAL_VISIBLE_BARS: usize = 200;
@@ -105,7 +106,38 @@ pub fn show(
                         .width(1.8),
                 );
             }
+            add_divergences(plot_ui, &data.points);
         });
+}
+
+fn add_divergences(plot_ui: &mut egui_plot::PlotUi<'_>, points: &[RsiPoint]) {
+    for (index, point) in points.iter().enumerate() {
+        let current = [point.timestamp_ms as f64 / 1_000.0, point.value];
+        if let Some(from) = point.bullish_divergence_from {
+            plot_ui.line(
+                Line::new(
+                    "Divergencia alcista RSI",
+                    PlotPoints::from(vec![from, current]),
+                )
+                .id(("rsi-bullish-divergence", index))
+                .color(LIME)
+                .width(2.0)
+                .allow_hover(false),
+            );
+        }
+        if let Some(from) = point.bearish_divergence_from {
+            plot_ui.line(
+                Line::new(
+                    "Divergencia bajista RSI",
+                    PlotPoints::from(vec![from, current]),
+                )
+                .id(("rsi-bearish-divergence", index))
+                .color(BEARISH_COLOR)
+                .width(2.0)
+                .allow_hover(false),
+            );
+        }
+    }
 }
 
 fn show_latest_value(ui: &mut egui::Ui, data: &RsiIndicatorData) {
@@ -129,5 +161,16 @@ fn show_latest_value(ui: &mut egui::Ui, data: &RsiIndicatorData) {
         }
         ui.separator();
         ui.label(egui::RichText::new("33 · 50 · 67").color(GRID).small());
+        ui.separator();
+        ui.label(
+            egui::RichText::new("Divergencia alcista")
+                .color(LIME)
+                .small(),
+        );
+        ui.label(
+            egui::RichText::new("Divergencia bajista")
+                .color(BEARISH_COLOR)
+                .small(),
+        );
     });
 }

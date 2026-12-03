@@ -29,6 +29,8 @@ pub struct MainIndicatorData {
 pub struct RsiPoint {
     pub timestamp_ms: u64,
     pub value: f64,
+    pub bullish_divergence_from: Option<[f64; 2]>,
+    pub bearish_divergence_from: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Debug, Default)]
