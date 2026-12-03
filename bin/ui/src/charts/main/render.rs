@@ -143,6 +143,7 @@ pub fn show(
     feed_id: u64,
     feed: &str,
     timeframe: &str,
+    price_tick_size: Option<&str>,
     snapshot: &ChartSnapshot,
     indicator_snapshot: &IndicatorSnapshot,
     logger: &AppLogger,
@@ -153,6 +154,7 @@ pub fn show(
         return;
     }
     let live_bar = bars.last().filter(|bar| !bar.is_final);
+    let price_decimals = price_decimals_from_tick_size(price_tick_size);
 
     let main_indicators = (indicator_snapshot.source_generation <= snapshot.generation)
         .then(|| indicator_snapshot.charts.get(&ChartKind::Main))
@@ -173,11 +175,14 @@ pub fn show(
                     WAVE_SELL
                 };
                 ui.label(
-                    egui::RichText::new(format!("LIVE · {}", format_live_price(&bar.exact.close)))
-                        .color(price_color)
-                        .small()
-                        .strong()
-                        .monospace(),
+                    egui::RichText::new(format!(
+                        "LIVE · {}",
+                        format_live_price(&bar.exact.close, price_decimals)
+                    ))
+                    .color(price_color)
+                    .small()
+                    .strong()
+                    .monospace(),
                 );
             }
             ui.label(egui::RichText::new("VOL").color(VOLUME).small().strong());
@@ -236,7 +241,7 @@ pub fn show(
         .filter(|price| price.is_finite() && *price > 0.0);
     let price_tag_galley = bars.last().map(|bar| {
         ui.painter().layout_no_wrap(
-            format_exact_decimal(&bar.exact.close),
+            format_live_price(&bar.exact.close, price_decimals),
             egui::FontId::monospace(11.0),
             Color32::BLACK,
         )
@@ -256,7 +261,7 @@ pub fn show(
         .set_margin_fraction(egui::Vec2::new(0.05, 0.12))
         .grid_color(GRID.linear_multiply(0.1))
         .y_axis_position(HPlacement::Right)
-        .y_axis_formatter(|mark, _range| format_price(mark.value))
+        .y_axis_formatter(move |mark, _range| format_price(mark.value, price_decimals))
         .show_axes(egui::Vec2b::new(true, true))
         .show_x(true)
         .allow_zoom(egui::Vec2b::new(true, true))
@@ -586,7 +591,7 @@ pub fn show(
             let frame = transform.frame();
             let price_y = transform.position_from_point_y(price);
             let galley = ui.painter().layout_no_wrap(
-                format_price(price),
+                format_price(price, price_decimals),
                 egui::FontId::monospace(11.0),
                 Color32::BLACK,
             );
@@ -729,8 +734,55 @@ fn add_wave_squeeze_run(
     );
 }
 
-fn format_live_price(price: &str) -> String {
-    format_exact_decimal(price)
+fn price_decimals_from_tick_size(tick_size: Option<&str>) -> Option<usize> {
+    let tick_size = tick_size?.trim();
+    if tick_size.is_empty() {
+        return None;
+    }
+
+    let (mantissa, exponent) = match tick_size.find(['e', 'E']) {
+        Some(index) => (
+            &tick_size[..index],
+            tick_size[index + 1..].parse::<i64>().ok()?,
+        ),
+        None => (tick_size, 0),
+    };
+    let mantissa = mantissa.strip_prefix('+').unwrap_or(mantissa);
+    let (integer, fraction) = match mantissa.split_once('.') {
+        Some((integer, fraction)) => (integer, fraction),
+        None => (mantissa, ""),
+    };
+    let digits = format!("{integer}{fraction}");
+    if digits.is_empty()
+        || !digits.bytes().all(|byte| byte.is_ascii_digit())
+        || digits.bytes().all(|byte| byte == b'0')
+    {
+        return None;
+    }
+
+    let scale = i64::try_from(fraction.trim_end_matches('0').len())
+        .ok()?
+        .checked_sub(exponent)?;
+    let decimals = usize::try_from(scale.max(0)).ok()?;
+    (decimals <= 18).then_some(decimals)
+}
+
+fn format_live_price(price: &str, minimum_decimals: Option<usize>) -> String {
+    let mut formatted = format_exact_decimal(price);
+    let Some(minimum_decimals) = minimum_decimals else {
+        return formatted;
+    };
+    let current_decimals = formatted
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len());
+    if current_decimals >= minimum_decimals {
+        return formatted;
+    }
+    if current_decimals == 0 {
+        formatted.push('.');
+    }
+    formatted.push_str(&"0".repeat(minimum_decimals - current_decimals));
+    formatted
 }
 
 fn rsi_candle_color(rsi: f64) -> Option<Color32> {
@@ -743,8 +795,11 @@ fn rsi_candle_color(rsi: f64) -> Option<Color32> {
     }
 }
 
-fn format_price(price: f64) -> String {
-    format_numeric_price(price)
+fn format_price(price: f64, decimals: Option<usize>) -> String {
+    decimals.map_or_else(
+        || format_numeric_price(price),
+        |decimals| format!("{price:.decimals$}"),
+    )
 }
 
 fn inverted_axis_zoom_factor(delta: f32) -> f32 {
@@ -825,23 +880,42 @@ mod tests {
 
     use super::{
         FlatPriceBounds, PlotItemBase, RSI_OVERBOUGHT_COLOR, RSI_OVERSOLD_COLOR, flat_price_bounds,
-        format_live_price, format_price, inverted_axis_zoom_factor, rsi_candle_color,
+        format_live_price, format_price, inverted_axis_zoom_factor, price_decimals_from_tick_size,
+        rsi_candle_color,
     };
 
     #[test]
     fn price_format_keeps_every_significant_decimal_digit() {
-        assert_eq!(format_live_price("123.4500"), "123.4500");
-        assert_eq!(format_live_price("0.0000123000"), "0.0000123000");
-        assert_eq!(format_live_price("0.000000000012345"), "0.000000000012345");
+        assert_eq!(format_live_price("123.4500", None), "123.4500");
+        assert_eq!(format_live_price("0.0000123000", None), "0.0000123000");
+        assert_eq!(
+            format_live_price("0.000000000012345", None),
+            "0.000000000012345"
+        );
+        assert_eq!(format_live_price("123.4500", Some(2)), "123.4500");
+        assert_eq!(format_live_price("123.4", Some(2)), "123.40");
     }
 
     #[test]
-    fn axis_price_format_does_not_round_small_or_high_precision_values() {
-        assert_eq!(format_price(123.456), "123.456");
-        assert_eq!(format_price(123.4), "123.4");
-        assert_eq!(format_price(12.0), "12");
-        assert_eq!(format_price(0.4), "0.4");
-        assert_eq!(format_price(0.0000123), "0.0000123");
+    fn axis_price_format_uses_tick_decimals_and_keeps_dynamic_fallback() {
+        assert_eq!(format_price(123.456, None), "123.456");
+        assert_eq!(format_price(123.4, None), "123.4");
+        assert_eq!(format_price(12.0, None), "12");
+        assert_eq!(format_price(0.4, None), "0.4");
+        assert_eq!(format_price(0.0000123, None), "0.0000123");
+        assert_eq!(format_price(1.234, Some(2)), "1.23");
+        assert_eq!(format_price(1.0, Some(2)), "1.00");
+    }
+
+    #[test]
+    fn price_decimals_follow_the_effective_tick_size_scale() {
+        assert_eq!(price_decimals_from_tick_size(Some("0.05000000")), Some(2));
+        assert_eq!(price_decimals_from_tick_size(Some("0.00000100")), Some(6));
+        assert_eq!(price_decimals_from_tick_size(Some("1.00000000")), Some(0));
+        assert_eq!(price_decimals_from_tick_size(Some("1e-8")), Some(8));
+        assert_eq!(price_decimals_from_tick_size(Some("0")), None);
+        assert_eq!(price_decimals_from_tick_size(Some("invalid")), None);
+        assert_eq!(price_decimals_from_tick_size(None), None);
     }
 
     #[test]

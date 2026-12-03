@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -47,7 +48,14 @@ class CollectRankedSymbolsTests(unittest.TestCase):
             futures_exchange_info={
                 "symbols": [
                     {"symbol": "BTCUSDT", "status": "TRADING", "contractType": "PERPETUAL"},
-                    {"symbol": "ETHUSDT", "status": "TRADING", "contractType": "PERPETUAL"},
+                    {
+                        "symbol": "ETHUSDT",
+                        "status": "TRADING",
+                        "contractType": "PERPETUAL",
+                        "filters": [
+                            {"filterType": "PRICE_FILTER", "tickSize": "0.05000000"}
+                        ],
+                    },
                     {"symbol": "XRPUSDT", "status": "TRADING", "contractType": "CURRENT_QUARTER"},
                     {"symbol": "HALTEDUSDT", "status": "BREAK", "contractType": "PERPETUAL"},
                 ]
@@ -61,7 +69,14 @@ class CollectRankedSymbolsTests(unittest.TestCase):
             spot_exchange_info={
                 "symbols": [
                     {"symbol": "BTCUSDT", "status": "TRADING", "isSpotTradingAllowed": True},
-                    {"symbol": "ETHBTC", "status": "TRADING", "isSpotTradingAllowed": True},
+                    {
+                        "symbol": "ETHBTC",
+                        "status": "TRADING",
+                        "isSpotTradingAllowed": True,
+                        "filters": [
+                            {"filterType": "PRICE_FILTER", "tickSize": "0.00000100"}
+                        ],
+                    },
                     {"symbol": "NO_SPOT", "status": "TRADING", "isSpotTradingAllowed": False},
                     {"symbol": "HALTED", "status": "BREAK", "isSpotTradingAllowed": True},
                 ]
@@ -92,6 +107,8 @@ class CollectRankedSymbolsTests(unittest.TestCase):
             ["ETHBTC", "BTCUSDT"],
         )
         self.assertEqual(result["binance-futures"][0].rank, 1)
+        self.assertEqual(result["binance-futures"][0].price_tick_size, "0.05000000")
+        self.assertEqual(result["binance-spot"][0].price_tick_size, "0.00000100")
         self.assertEqual(
             result["binance-futures"][0].source_data,
             {
@@ -151,6 +168,20 @@ class CollectRankedSymbolsTests(unittest.TestCase):
         result = service.collect_ranked_symbols(("binance-futures",), client)
 
         self.assertEqual([row.symbol for row in result["binance-futures"]], ["AAAUSDT", "ZZZUSDT"])
+
+    def test_price_tick_size_is_optional_when_price_filter_is_missing(self) -> None:
+        client = FakeClient(
+            futures_exchange_info={
+                "symbols": [
+                    {"symbol": "BTCUSDT", "status": "TRADING", "contractType": "PERPETUAL"}
+                ]
+            },
+            futures_tickers=[{"symbol": "BTCUSDT", "quoteVolume": "100"}],
+        )
+
+        result = service.collect_ranked_symbols(("binance-futures",), client)
+
+        self.assertIsNone(result["binance-futures"][0].price_tick_size)
 
     def test_source_failure_does_not_block_other_catalog(self) -> None:
         class FailingFuturesClient(FakeClient):
@@ -214,6 +245,7 @@ class SymbolStoreTests(unittest.TestCase):
             self.assertEqual(store.get_symbols("binance-futures"), ["ETHUSDT"])
             self.assertEqual(store.get_symbols("binance-spot"), ["BTCUSDT"])
             self.assertEqual(snapshot["records"][0]["quote_volume_24h"], 5_000.0)
+            self.assertIsNone(snapshot["records"][0]["price_tick_size"])
             self.assertIsNone(snapshot["records"][0]["source_data"])
 
     def test_source_data_is_persisted_and_can_be_omitted(self) -> None:
@@ -222,16 +254,89 @@ class SymbolStoreTests(unittest.TestCase):
             payload = {"binance_spot_ticker_24h": {"quoteVolume": "123"}}
             store.replace_source(
                 "binance-spot",
-                [service.SymbolRecord(1, "BTCUSDT", 123.0, payload)],
+                [
+                    service.SymbolRecord(
+                        1,
+                        "BTCUSDT",
+                        123.0,
+                        payload,
+                        price_tick_size="0.01000000",
+                    )
+                ],
                 1,
             )
 
+            self.assertEqual(
+                store.get_snapshot("binance-spot")["records"][0]["price_tick_size"],
+                "0.01000000",
+            )
             self.assertEqual(
                 store.get_snapshot("binance-spot")["records"][0]["source_data"],
                 payload,
             )
             self.assertIsNone(
                 store.get_snapshot("binance-spot", include_source_data=False)["records"][0]["source_data"]
+            )
+
+    def test_existing_source_payloads_backfill_the_normalized_price_tick_size(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = Path(directory) / "symbols.db"
+            with sqlite3.connect(database_path) as connection:
+                connection.execute(
+                    """
+                    CREATE TABLE symbols (
+                        source TEXT NOT NULL,
+                        rank INTEGER NOT NULL,
+                        symbol TEXT NOT NULL,
+                        quote_volume_24h REAL NOT NULL DEFAULT 0,
+                        source_data_json TEXT,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (source, rank)
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    INSERT INTO symbols
+                        (source, rank, symbol, quote_volume_24h, source_data_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "binance-spot",
+                        1,
+                        "BTCUSDT",
+                        100.0,
+                        json.dumps(
+                            {
+                                "binance_spot_market": {
+                                    "filters": [
+                                        {
+                                            "filterType": "PRICE_FILTER",
+                                            "tickSize": "0.01000000",
+                                        }
+                                    ]
+                                }
+                            }
+                        ),
+                        "2026-01-01",
+                    ),
+                )
+                connection.execute(
+                    """
+                    CREATE TABLE source_updates (
+                        source TEXT PRIMARY KEY,
+                        requested_top_n INTEGER NOT NULL,
+                        symbol_count INTEGER NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+
+            store = service.SymbolStore(database_path)
+
+            self.assertEqual(
+                store.get_snapshot("binance-spot")["records"][0]["price_tick_size"],
+                "0.01000000",
             )
 
     def test_uncapped_refresh_reports_no_requested_top_n(self) -> None:

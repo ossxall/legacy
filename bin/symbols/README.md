@@ -78,10 +78,11 @@ Endpoints:
 
 Las respuestas de símbolos contienen `source`, `count`, `symbols`, `records`,
 `requested_top_n` y `updated_at`. `requested_top_n` es `null` para los catálogos
-actualizados sin límite. Cada registro incluye `rank`, `symbol` y
-`quote_volume_24h`. `source_data` se devuelve como `null` por defecto para no
-cargar ni serializar los payloads originales. Para solicitarlos explícitamente,
-usa `include_source_data=true` en la ruta de consulta:
+actualizados sin límite. Cada registro incluye `rank`, `symbol`,
+`quote_volume_24h` y `price_tick_size`, tomado del filtro `PRICE_FILTER` de
+Binance (o `null` si no está disponible). `source_data` se devuelve como `null`
+por defecto para no cargar ni serializar los payloads originales. Para
+solicitarlos explícitamente, usa `include_source_data=true` en la ruta de consulta:
 
 ```bash
 curl 'http://127.0.0.1:8790/symbols?source=binance-futures&include_source_data=true'

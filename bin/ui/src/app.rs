@@ -29,6 +29,7 @@ use crate::{
 struct ChartTab {
     feed_id: u64,
     key: FeedKey,
+    price_tick_size: Option<String>,
     /// This tab's chart windows and their initial display order.
     charts: ChartLayout,
     active_chart_page: usize,
@@ -164,6 +165,19 @@ fn feed_key_from_catalog(
             .and_then(|record| record.raw_payload.as_ref())
             .map(serde_json::Value::to_string),
     }
+}
+
+fn price_tick_size_from_catalog(
+    catalog: &SymbolCatalog,
+    source: &str,
+    symbol: &str,
+    provider_id: Option<&str>,
+) -> Option<String> {
+    catalog
+        .for_source(source)?
+        .record_for_choice(symbol, provider_id)?
+        .price_tick_size
+        .clone()
 }
 
 pub struct ChartApp {
@@ -510,6 +524,12 @@ impl ChartApp {
     ) {
         let feed_id = self.next_feed_id;
         self.next_feed_id += 1;
+        let price_tick_size = price_tick_size_from_catalog(
+            &self.symbol_catalog,
+            &source,
+            &symbol,
+            provider_id.as_deref(),
+        );
         let key = self.make_feed_key(source, symbol, provider_id, timeframe);
         let chart_layout = ChartKind::DEFAULT
             .into_iter()
@@ -582,6 +602,7 @@ impl ChartApp {
         self.tabs.push(ChartTab {
             feed_id,
             key,
+            price_tick_size,
             charts: chart_layout,
             active_chart_page: 0,
             requested_history,
@@ -1538,6 +1559,7 @@ impl eframe::App for ChartApp {
                     tab.feed_id,
                     &feed,
                     &tab.key.timeframe,
+                    tab.price_tick_size.as_deref(),
                     &snapshot,
                     &indicators,
                     &self.logger,
@@ -1772,7 +1794,8 @@ mod tests {
         catalog_status_message, chart_page_count, chart_page_for_chart_index, chart_page_range,
         chart_page_window_geometry, chart_window_geometry, choices_for_source,
         contains_ascii_case_insensitive, feed_key_from_catalog, format_countdown,
-        format_market_price, remove_chart_from_layout, source_label, source_options,
+        format_market_price, price_tick_size_from_catalog, remove_chart_from_layout, source_label,
+        source_options,
     };
     use crate::symbol_catalog::{CatalogStatus, SourceCatalog, SymbolCatalog, SymbolMetadata};
     use eframe::egui::{Rect, pos2};
@@ -1821,7 +1844,18 @@ mod tests {
                     "SOLUSDT".to_owned(),
                 ]
                 .into(),
-                records: Vec::new().into(),
+                records: vec![SymbolMetadata {
+                    rank: Some(1),
+                    symbol: "BTCUSDT".to_owned(),
+                    market_cap: None,
+                    provider_id: None,
+                    network: None,
+                    pool_address: None,
+                    source_data: None,
+                    price_tick_size: Some("0.05000000".to_owned()),
+                    raw_payload: None,
+                }]
+                .into(),
                 response_payload: None,
             },
             SourceCatalog {
@@ -1850,6 +1884,16 @@ mod tests {
             )
             .source,
             "binance-futures"
+        );
+        assert_eq!(
+            price_tick_size_from_catalog(
+                &catalog,
+                "binance-futures",
+                "BTCUSDT",
+                None,
+            )
+            .as_deref(),
+            Some("0.05000000")
         );
         assert_eq!(
             feed_key_from_catalog(
@@ -1902,6 +1946,7 @@ mod tests {
                     network: None,
                     pool_address: None,
                     source_data: None,
+                    price_tick_size: None,
                     raw_payload: None,
                 }]
                 .into(),
@@ -1981,6 +2026,7 @@ mod tests {
                     network: Some("eth".to_owned()),
                     pool_address: Some("0x1234".to_owned()),
                     source_data: None,
+                    price_tick_size: None,
                     raw_payload: Some(symbol_payload.clone()),
                 }]
                 .into(),
@@ -2031,6 +2077,7 @@ mod tests {
                         network: Some("eth".to_owned()),
                         pool_address: Some("0xfirst".to_owned()),
                         source_data: None,
+                        price_tick_size: None,
                         raw_payload: Some(serde_json::json!({"provider_id": "first-coin"})),
                     },
                     SymbolMetadata {
@@ -2041,6 +2088,7 @@ mod tests {
                         network: Some("base".to_owned()),
                         pool_address: Some("0xsecond".to_owned()),
                         source_data: None,
+                        price_tick_size: None,
                         raw_payload: Some(serde_json::json!({"provider_id": "second-coin"})),
                     },
                 ]

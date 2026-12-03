@@ -40,6 +40,7 @@ class SymbolRecord:
     symbol: str
     quote_volume_24h: float
     source_data: dict[str, object] | None = None
+    price_tick_size: str | None = None
 
 
 @dataclass(frozen=True)
@@ -288,6 +289,36 @@ def _markets_by_symbol(
     return markets
 
 
+def _price_tick_size(market: object) -> str | None:
+    if not isinstance(market, dict) or not isinstance(market.get("filters"), list):
+        return None
+    for market_filter in market["filters"]:
+        if not isinstance(market_filter, dict):
+            continue
+        if market_filter.get("filterType") != "PRICE_FILTER":
+            continue
+        tick_size = market_filter.get("tickSize")
+        if isinstance(tick_size, str) and tick_size.strip():
+            return tick_size
+    return None
+
+
+def _price_tick_size_from_source_data(source_data_json: str | None) -> str | None:
+    if not source_data_json:
+        return None
+    try:
+        source_data = json.loads(source_data_json)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(source_data, dict):
+        return None
+    for key in ("binance_spot_market", "binance_futures_contract"):
+        tick_size = _price_tick_size(source_data.get(key))
+        if tick_size is not None:
+            return tick_size
+    return None
+
+
 def get_binance_futures_contracts_by_symbol(
     client: MarketDataClient,
 ) -> dict[str, dict[str, object]]:
@@ -347,6 +378,7 @@ def _collect_source(
             symbol=symbol,
             quote_volume_24h=volume,
             source_data={market_key: market, ticker_key: ticker},
+            price_tick_size=_price_tick_size(market),
         )
         for rank, (symbol, volume, market, ticker) in enumerate(ranked, start=1)
     ]
@@ -386,6 +418,7 @@ class SymbolStore:
                     rank INTEGER NOT NULL,
                     symbol TEXT NOT NULL,
                     quote_volume_24h REAL NOT NULL,
+                    price_tick_size TEXT,
                     source_data_json TEXT,
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (source, rank)
@@ -405,6 +438,9 @@ class SymbolStore:
             if "source_data_json" not in symbol_columns:
                 connection.execute("ALTER TABLE symbols ADD COLUMN source_data_json TEXT")
                 symbol_columns.add("source_data_json")
+            if "price_tick_size" not in symbol_columns:
+                connection.execute("ALTER TABLE symbols ADD COLUMN price_tick_size TEXT")
+                symbol_columns.add("price_tick_size")
             connection.execute(
                 """
                 CREATE INDEX IF NOT EXISTS symbols_source_symbol
@@ -426,19 +462,22 @@ class SymbolStore:
             # Move its persisted rows to their explicit source name.
             legacy_rows = connection.execute(
                 """
-                SELECT rank, symbol, quote_volume_24h, source_data_json, updated_at
+                SELECT rank, symbol, quote_volume_24h, source_data_json, updated_at,
+                       price_tick_size
                 FROM symbols WHERE source = 'binance'
                 """
             ).fetchall()
             existing_columns = {
                 row[1] for row in connection.execute("PRAGMA table_info(symbols)")
             }
-            for rank, symbol, volume, source_data_json, updated_at in legacy_rows:
+            for rank, symbol, volume, source_data_json, updated_at, price_tick_size in legacy_rows:
                 row = {
                     "source": "binance-futures",
                     "rank": rank,
                     "symbol": symbol,
                     "quote_volume_24h": volume,
+                    "price_tick_size": price_tick_size
+                    or _price_tick_size_from_source_data(source_data_json),
                     "source_data_json": source_data_json,
                     "updated_at": updated_at,
                     # Satisfy NOT NULL constraints in databases from older versions.
@@ -454,6 +493,7 @@ class SymbolStore:
                         "rank",
                         "symbol",
                         "quote_volume_24h",
+                        "price_tick_size",
                         "market_cap",
                         "provider_id",
                         "network",
@@ -480,6 +520,24 @@ class SymbolStore:
             )
             connection.execute("DELETE FROM symbols WHERE source = 'binance'")
             connection.execute("DELETE FROM source_updates WHERE source = 'binance'")
+
+            rows_missing_tick_size = connection.execute(
+                """
+                SELECT source, rank, source_data_json
+                FROM symbols
+                WHERE price_tick_size IS NULL AND source_data_json IS NOT NULL
+                """
+            ).fetchall()
+            for source, rank, source_data_json in rows_missing_tick_size:
+                tick_size = _price_tick_size_from_source_data(source_data_json)
+                if tick_size is not None:
+                    connection.execute(
+                        """
+                        UPDATE symbols SET price_tick_size = ?
+                        WHERE source = ? AND rank = ?
+                        """,
+                        (tick_size, source, rank),
+                    )
 
             # CoinGecko is no longer a catalog source; discard its persisted rows
             # so it cannot reappear in migrated stores or aggregate API responses.
@@ -508,6 +566,7 @@ class SymbolStore:
                     "rank",
                     "symbol",
                     "quote_volume_24h",
+                    "price_tick_size",
                     "market_cap",
                     "provider_id",
                     "network",
@@ -524,6 +583,7 @@ class SymbolStore:
                     "rank": record.rank,
                     "symbol": record.symbol,
                     "quote_volume_24h": record.quote_volume_24h,
+                    "price_tick_size": record.price_tick_size,
                     "market_cap": 0.0,
                     "provider_id": "",
                     "network": None,
@@ -582,7 +642,7 @@ class SymbolStore:
         include_source_data: bool = True,
     ) -> dict[str, object]:
         with closing(sqlite3.connect(self.database_path, timeout=30)) as connection:
-            columns = "rank, symbol, quote_volume_24h"
+            columns = "rank, symbol, quote_volume_24h, price_tick_size"
             if include_source_data:
                 columns += ", source_data_json"
             rows = connection.execute(
@@ -612,9 +672,10 @@ class SymbolStore:
                     "rank": row[0],
                     "symbol": row[1],
                     "quote_volume_24h": row[2],
+                    "price_tick_size": row[3],
                     "source_data": (
-                        json.loads(row[3])
-                        if include_source_data and row[3] is not None
+                        json.loads(row[4])
+                        if include_source_data and row[4] is not None
                         else None
                     ),
                 }

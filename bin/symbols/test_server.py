@@ -25,6 +25,7 @@ class SymbolsServerTests(unittest.TestCase):
                     "BTCUSDT",
                     100.0,
                     source_data={"binance_futures_ticker_24h": {"quoteVolume": "100"}},
+                    price_tick_size="0.05000000",
                 ),
                 service.SymbolRecord(
                     2,
@@ -63,6 +64,8 @@ class SymbolsServerTests(unittest.TestCase):
 
         self.assertEqual(response["symbols"], ["BTCUSDT", "ETHUSDT"])
         self.assertEqual(response["records"][0]["quote_volume_24h"], 100.0)
+        self.assertEqual(response["records"][0]["price_tick_size"], "0.05000000")
+        self.assertIsNone(response["records"][0]["source_data"])
 
     def test_without_source_returns_only_binance_catalogs(self) -> None:
         response = self.get_json("/symbols")

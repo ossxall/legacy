@@ -46,6 +46,8 @@ pub struct SymbolMetadata {
     pub pool_address: Option<String>,
     #[serde(default)]
     pub source_data: Option<Value>,
+    #[serde(default)]
+    pub price_tick_size: Option<String>,
     #[serde(skip)]
     pub raw_payload: Option<Value>,
 }
@@ -365,12 +367,16 @@ mod tests {
     #[test]
     fn parses_binance_catalog_and_preserves_provider_order_and_duplicates() {
         let symbols = parse_symbols_response(
-            r#"{"source":"binance-futures","count":3,"symbols":["BTCUSDT","ETHUSDT","BTCUSDT"]}"#,
+            r#"{"source":"binance-futures","count":3,"symbols":["BTCUSDT","ETHUSDT","BTCUSDT"],"records":[{"rank":1,"symbol":"BTCUSDT","price_tick_size":"0.05000000"}]}"#,
             "binance-futures",
         )
         .unwrap();
 
         assert_eq!(symbols.symbols, ["BTCUSDT", "ETHUSDT", "BTCUSDT"]);
+        assert_eq!(
+            symbols.records[0].price_tick_size.as_deref(),
+            Some("0.05000000")
+        );
     }
 
     #[test]
@@ -496,6 +502,7 @@ mod tests {
                     network: None,
                     pool_address: None,
                     source_data: None,
+                    price_tick_size: None,
                     raw_payload: None,
                 },
                 super::SymbolMetadata {
@@ -506,6 +513,7 @@ mod tests {
                     network: Some("eth".to_owned()),
                     pool_address: Some("0x1234".to_owned()),
                     source_data: None,
+                    price_tick_size: None,
                     raw_payload: None,
                 },
             ]

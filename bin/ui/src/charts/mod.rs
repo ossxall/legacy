@@ -175,13 +175,22 @@ impl ChartKind {
         feed_id: u64,
         feed: &str,
         timeframe: &str,
+        price_tick_size: Option<&str>,
         snapshot: &ChartSnapshot,
         indicators: &IndicatorSnapshot,
         logger: &AppLogger,
     ) {
         match self {
             Self::Main => main::show(
-                ui, chart_id, feed_id, feed, timeframe, snapshot, indicators, logger,
+                ui,
+                chart_id,
+                feed_id,
+                feed,
+                timeframe,
+                price_tick_size,
+                snapshot,
+                indicators,
+                logger,
             ),
             Self::Adx => adx::show(
                 ui, chart_id, feed_id, feed, timeframe, snapshot, indicators, logger,
@@ -219,6 +228,7 @@ pub fn show_window(
     feed_id: u64,
     feed: &str,
     timeframe: &str,
+    price_tick_size: Option<&str>,
     snapshot: &ChartSnapshot,
     indicators: &IndicatorSnapshot,
     logger: &AppLogger,
@@ -255,7 +265,15 @@ pub fn show_window(
     }
     window.show(ctx, |ui| {
         chart.kind.render(
-            ui, chart.id, feed_id, feed, timeframe, snapshot, indicators, logger,
+            ui,
+            chart.id,
+            feed_id,
+            feed,
+            timeframe,
+            price_tick_size,
+            snapshot,
+            indicators,
+            logger,
         );
     });
     !open
