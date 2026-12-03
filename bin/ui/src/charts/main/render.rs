@@ -122,6 +122,20 @@ pub fn show(
     let interval = shared::timeframe_seconds(timeframe);
     let fit_to_content = ui
         .horizontal(|ui| {
+            if let Some(bar) = live_bar {
+                let price_color = if bar.candle.is_bullish() {
+                    LIME
+                } else {
+                    WAVE_SELL
+                };
+                ui.label(
+                    egui::RichText::new(format!("LIVE · {}", format_live_price(bar.candle.close)))
+                        .color(price_color)
+                        .small()
+                        .strong()
+                        .monospace(),
+                );
+            }
             ui.label(egui::RichText::new("VOL").color(VOLUME).small().strong());
             ui.label(egui::RichText::new("EMA 55").color(EMA_55).small());
             ui.label(egui::RichText::new("EMA 200").color(EMA_200).small());
@@ -140,20 +154,6 @@ pub fn show(
                     .color(RSI_OVERBOUGHT_COLOR)
                     .small(),
             );
-            if let Some(bar) = live_bar {
-                let price_color = if bar.candle.is_bullish() {
-                    LIME
-                } else {
-                    WAVE_SELL
-                };
-                ui.label(
-                    egui::RichText::new(format!("LIVE · {}", format_live_price(bar.candle.close)))
-                        .color(price_color)
-                        .small()
-                        .strong()
-                        .monospace(),
-                );
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.button("Ajustar vista")
                     .on_hover_text("Mostrar todo el historial cargado y ajustar la escala")
