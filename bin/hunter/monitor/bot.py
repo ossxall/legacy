@@ -494,7 +494,8 @@ def create_dispatcher(
                 photo=BufferedInputFile(image, filename="hunter-ejemplo.png"),
                 caption=(
                     "Ejemplo del gráfico que recibirás. Usa velas OHLCV sintéticas "
-                    "y muestra una señal de prueba; no son datos ni una señal real."
+                    "y muestra una señal de prueba; no son datos ni una señal real. "
+                    "El área azul y las líneas INICIO/FIN marcan el tramo evaluado."
                 ),
             )
         except Exception:

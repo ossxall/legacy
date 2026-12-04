@@ -54,6 +54,28 @@ class VisualizeSqueezeTests(unittest.TestCase):
             "valle rojo",
         )
 
+    def test_ignores_old_red_valley_when_current_valley_is_still_red(self) -> None:
+        rows = [
+            {"val": -1.0, "bcolor": "red"},
+            {"val": -0.5, "bcolor": "maroon"},
+            {"val": 0.5, "bcolor": "lime"},
+            {"val": 1.0, "bcolor": "green"},
+            {"val": -1.0, "bcolor": "red"},
+            {"val": -2.0, "bcolor": "red"},
+        ]
+
+        self.assertIsNone(visualize_squeeze._detect_color_change_signal(rows))
+
+    def test_requires_all_bars_in_active_red_valley_to_be_red(self) -> None:
+        rows = [
+            {"val": -1.0, "bcolor": "red"},
+            {"val": -0.5, "bcolor": "maroon"},
+            {"val": -1.0, "bcolor": "red"},
+            {"val": -0.5, "bcolor": "maroon"},
+        ]
+
+        self.assertIsNone(visualize_squeeze._detect_color_change_signal(rows))
+
     def test_detects_green_valley_color_change(self) -> None:
         rows = [
             {"val": 1.0, "bcolor": "lime"},
@@ -70,7 +92,9 @@ class VisualizeSqueezeTests(unittest.TestCase):
     def test_detects_current_red_valley_even_if_same_pattern_appeared_earlier(self) -> None:
         rows = [
             {"val": -1.0, "bcolor": "red"},
-            {"val": -0.5, "bcolor": "maroon"},
+            {"val": -2.0, "bcolor": "red"},
+            {"val": -1.5, "bcolor": "maroon"},
+            {"val": 0.5, "bcolor": "lime"},
             {"val": -1.0, "bcolor": "red"},
             {"val": -2.0, "bcolor": "red"},
             {"val": -1.5, "bcolor": "maroon"},
@@ -95,6 +119,20 @@ class VisualizeSqueezeTests(unittest.TestCase):
             "valle rojo",
         )
 
+    def test_detection_range_excludes_the_previous_valley(self) -> None:
+        rows = [
+            {"val": 1.0, "bcolor": "lime"},
+            {"val": 0.5, "bcolor": "green"},
+            {"val": -1.0, "bcolor": "red"},
+            {"val": -2.0, "bcolor": "red"},
+            {"val": -1.5, "bcolor": "maroon"},
+        ]
+
+        self.assertEqual(
+            visualize_squeeze._color_change_detection(rows),
+            ("valle rojo", 2, 4),
+        )
+
     def test_example_ohlcv_triggers_the_red_valley_signal_on_last_bar(self) -> None:
         chart = visualize_squeeze._make_example_chart()
 
@@ -104,6 +142,19 @@ class VisualizeSqueezeTests(unittest.TestCase):
             "valle rojo",
         )
         self.assertEqual(chart["example_signal"], "valle rojo")
+        detection = visualize_squeeze._color_change_detection(chart["indicators"])
+        self.assertEqual(detection[0], "valle rojo")
+        self.assertEqual(detection[2], len(chart["indicators"]) - 1)
+        self.assertTrue(
+            all(
+                row["bcolor"] == "red"
+                for row in chart["indicators"][detection[1] : detection[2]]
+            )
+        )
+        self.assertEqual(
+            chart["indicators"][detection[2]]["bcolor"],
+            "maroon",
+        )
 
     def test_ignores_color_changes_without_a_valid_turning_pattern(self) -> None:
         cases = (

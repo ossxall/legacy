@@ -8,9 +8,10 @@
 - **normal**: recorre los símbolos de Binance Spot y Futures, calcula el Squeeze
   y arranca el bot monitor y el escáner juntos. Solo envía imágenes a los
   suscriptores cuando detecta un cambio de color en un valle del histograma:
-  barras rojas que pasan a rojo oscuro, o barras verde lima que pasan a verde
-  oscuro en la última barra. Una misma señal por vela no se reenvía en cada
-  ciclo.
+  el valle que se está formando: todas sus barras deben ser rojas antes de que
+  la última pase a rojo oscuro, o verde lima antes de que pase a verde oscuro.
+  El valle se delimita por el cruce del cero, así que los valles históricos no
+  afectan la detección. Una misma señal por vela no se reenvía en cada ciclo.
 
 Para cambiar de modo, edita `HUNTER_MODE` en `.env.dev` o pasa `--mode test` /
 `--mode normal` a `run.sh`.

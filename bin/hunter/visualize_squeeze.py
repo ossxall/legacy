@@ -266,6 +266,58 @@ def _draw_squeeze_axes(price_axis, squeeze_axis, chart: dict, mdates) -> str:
     )
     squeeze_axis.axhline(0, color="#778899", linewidth=0.7)
 
+    detection = _color_change_detection(rows)
+    if detection is not None:
+        _signal, start_index, end_index = detection
+        start_time = timestamps[start_index]
+        end_time = timestamps[end_index]
+        region_start = start_time - candle_width / 2
+        region_end = end_time + candle_width / 2
+        for axis in (price_axis, squeeze_axis):
+            axis.axvspan(
+                region_start,
+                region_end,
+                color="#00BFFF",
+                alpha=0.08,
+                zorder=0.5,
+            )
+            axis.axvline(
+                start_time,
+                color="#00E5FF",
+                linestyle="--",
+                linewidth=1.2,
+                zorder=6,
+            )
+            axis.axvline(
+                end_time,
+                color="#FFD700",
+                linestyle="--",
+                linewidth=1.2,
+                zorder=6,
+            )
+        squeeze_axis.text(
+            start_time,
+            0.96,
+            "INICIO",
+            transform=squeeze_axis.get_xaxis_transform(),
+            color="#00E5FF",
+            fontsize=8,
+            fontweight="bold",
+            ha="left",
+            va="top",
+        )
+        squeeze_axis.text(
+            end_time,
+            0.96,
+            "FIN",
+            transform=squeeze_axis.get_xaxis_transform(),
+            color="#FFD700",
+            fontsize=8,
+            fontweight="bold",
+            ha="right",
+            va="top",
+        )
+
     latest = rows[-1]
     if latest["sqz_on"] is True:
         squeeze_state = "SQUEEZE ON"
@@ -315,39 +367,54 @@ def _make_chart_image(chart: dict, plt, mdates) -> tuple[bytes, str]:
     return image.getvalue(), state
 
 
-def _color_change_signal(previous: dict, current: dict) -> str | None:
-    """Devuelve la señal de una transición entre dos barras consecutivas."""
-    previous_value = previous.get("val")
-    current_value = current.get("val")
-    if previous_value is None or current_value is None:
+def _color_change_detection(rows: list[dict]) -> tuple[str, int, int] | None:
+    """Devuelve señal e índices que delimitan el valle activo detectado."""
+    if len(rows) < 2:
         return None
 
-    if (
-        previous_value < 0
-        and current_value < 0
-        and previous.get("bcolor") == "red"
-        and current.get("bcolor") == "maroon"
-    ):
-        return "valle rojo"
+    current = rows[-1]
+    current_value = current.get("val")
+    if current_value is None:
+        return None
 
-    if (
-        previous_value > 0
-        and current_value > 0
-        and previous.get("bcolor") == "lime"
-        and current.get("bcolor") == "green"
-    ):
-        return "valle verde"
+    # El valle activo termina al cruzar el cero. Las barras del valle anterior
+    # quedan fuera, aunque tengan colores que coincidan con el patrón buscado.
+    if current_value < 0 and current.get("bcolor") == "maroon":
+        valley_start = len(rows) - 1
+        while valley_start > 0:
+            value = rows[valley_start - 1].get("val")
+            if value is None or value >= 0:
+                break
+            valley_start -= 1
+
+        forming_bars = rows[valley_start:-1]
+        if forming_bars and all(row.get("bcolor") == "red" for row in forming_bars):
+            return "valle rojo", valley_start, len(rows) - 1
+
+    if current_value > 0 and current.get("bcolor") == "green":
+        valley_start = len(rows) - 1
+        while valley_start > 0:
+            value = rows[valley_start - 1].get("val")
+            if value is None or value <= 0:
+                break
+            valley_start -= 1
+
+        forming_bars = rows[valley_start:-1]
+        if forming_bars and all(row.get("bcolor") == "lime" for row in forming_bars):
+            return "valle verde", valley_start, len(rows) - 1
 
     return None
 
 
-def _detect_color_change_signal(rows: list[dict]) -> str | None:
-    """Detecta si la última barra acaba de formar un valle."""
-    if len(rows) < 2:
-        return None
+def _color_change_signal(rows: list[dict]) -> str | None:
+    """Devuelve la señal si el valle activo completa el patrón."""
+    detection = _color_change_detection(rows)
+    return detection[0] if detection is not None else None
 
-    # Solo se evalúa el valle de la barra actual; valles anteriores no lo invalidan.
-    return _color_change_signal(rows[-2], rows[-1])
+
+def _detect_color_change_signal(rows: list[dict]) -> str | None:
+    """Detecta el giro del valle activo, sin usar valles ya terminados."""
+    return _color_change_signal(rows)
 
 
 def _make_example_chart() -> dict:
