@@ -429,7 +429,7 @@ fn show_slope_compass_box(
     painter.rect_stroke(
         box_rect,
         3.0,
-        Stroke::new(1.0, GRID),
+        ui.visuals().window_stroke(),
         egui::StrokeKind::Inside,
     );
     paint_slope_compass(&painter, box_rect, slope);
@@ -496,16 +496,10 @@ fn paint_slope_compass(painter: &egui::Painter, rect: egui::Rect, slope: Option<
         painter.line_segment([inner, outer], Stroke::new(1.0, GRID));
     }
 
-    painter.line_segment(
-        [center, center + egui::vec2(radius - 7.0, 0.0)],
-        Stroke::new(1.0, GRID),
-    );
-
     if let Some(slope) = slope {
         let angle = (slope.angle_degrees as f32).to_radians();
-        let needle_tip = center + egui::vec2(angle.cos(), -angle.sin()) * (radius - 8.0);
-        painter.line_segment([center, needle_tip], Stroke::new(2.0, ADX_COLOR));
-        painter.circle_filled(needle_tip, 2.5, ADX_COLOR);
+        let needle = egui::vec2(angle.cos(), -angle.sin()) * (radius - 8.0);
+        painter.line_segment([center, center + needle], Stroke::new(1.5, LIME));
     }
     painter.circle_filled(center, 2.5, TEXT);
 }
