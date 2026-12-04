@@ -41,18 +41,20 @@ Comandos:
 - `/status executor` consulta el endpoint del executor.
 - `/status all` consulta todos los endpoints.
 - `/status ip` consulta por HTTPS la IP pública de salida del VPS.
-- `/subscribe` activa avisos de todos los eventos nuevos registrados en `signal.db`.
+- `/subscribe` o `/subscribo` activa avisos de nuevos eventos y gráficos de Hunter.
 - `/unsubscribe` desactiva esos avisos.
 - `/subscribe-test` muestra la señal más reciente de `signal.db`.
 - `/logout` desactiva la suscripción del usuario.
 - `/help` muestra los comandos disponibles.
 
 El bot no requiere autenticación. Para recibir avisos y gráficos, envía
-`/subscribe` en un chat privado. El ID del usuario se guarda de forma compartida en
-`monitor/data/subscribers.json`; el modo normal de Hunter usa esa misma lista
-para enviar gráficos de Squeeze a los suscriptores. Configura
-`MONITOR_SUBSCRIBERS_FILE` si ambos procesos necesitan otra ruta. `/unsubscribe`
-o `/logout` retira también el usuario de esa lista. El monitor sondea la tabla
+`/subscribe` (o `/subscribo`) en un chat privado. El ID se guarda en
+`monitor/data/subscribers.json` para conservar la suscripción al reiniciar. En
+modo normal, el escáner de Hunter corre dentro de este mismo proceso y envía los
+gráficos a los suscriptores activos; no inicies otro poller con el mismo token.
+Configura `MONITOR_SUBSCRIBERS_FILE` si necesitas cambiar el archivo persistente.
+`/unsubscribe` o `/logout` retira también el usuario de esa lista. El monitor
+sondea la tabla
 `signals` de `signal.db` cada
 cinco segundos por defecto y avisa de cada fila nueva, sin filtrar por tipo de
 evento; no reenvía las que ya existían al iniciar el monitor. La base de datos se

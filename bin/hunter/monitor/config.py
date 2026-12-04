@@ -59,9 +59,9 @@ def load_config(path: str | Path = DEFAULT_CONFIG_PATH) -> MonitorConfig:
     if not isinstance(telegram, dict):
         raise TypeError("'telegram' debe ser un objeto YAML")
     token_env = telegram.get("token_env", "MONITOR_TELEGRAM_BOT_TOKEN")
-    token = os.getenv(str(token_env), "").strip()
-    if not token and str(token_env) == "MONITOR_TELEGRAM_BOT_TOKEN":
-        token = os.getenv("HUNTER_TELEGRAM_BOT_TOKEN", "").strip()
+    token = os.getenv("HUNTER_TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        token = os.getenv(str(token_env), "").strip()
     if not token:
         raise ValueError(
             f"Falta el token de Telegram. Configura la variable de entorno {token_env}."

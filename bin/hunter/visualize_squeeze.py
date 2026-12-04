@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from datetime import datetime, timezone
 from io import BytesIO
 import json
@@ -18,9 +19,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import fetch_symbols
-from hunter_telegram import send_photo
 from indicators.squeeze import calculate_squeeze
-from monitor.subscribers import SubscriberStore
 
 
 DEFAULT_MARKET_URL = "http://10.97.30.50"
@@ -312,106 +311,144 @@ def _make_chart_image(chart: dict, plt, mdates) -> tuple[bytes, str]:
     return image.getvalue(), state
 
 
-def _send_catalog_to_telegram(
-    catalogs: dict[str, list[str]],
-    base_url: str,
-    limit: int,
-    timeout: float,
-    token: str,
-    chat_ids: set[int],
-    telegram_api_url: str,
-    interval_seconds: float,
-    plt,
-    mdates,
-) -> int:
-    """Consulta todos los símbolos y manda cada gráfico como foto a Telegram."""
+async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
+    """Escanea símbolos y envía sus gráficos a suscriptores del bot activo."""
+    from aiogram.types import BufferedInputFile
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.dates as mdates
+    import matplotlib.pyplot as plt
+
+    plt.style.use("dark_background")
+    symbols_url = os.getenv("UI_SYMBOLS_URL") or fetch_symbols.DEFAULT_SYMBOLS_URL
+    market_url = os.getenv("UI_MARKET_URL") or DEFAULT_MARKET_URL
+    limit = int(os.getenv("HUNTER_CANDLE_LIMIT", str(DEFAULT_LIMIT)))
+    timeout = float(os.getenv("HUNTER_HTTP_TIMEOUT_SECONDS", str(DEFAULT_TIMEOUT_SECONDS)))
+    interval_seconds = float(
+        os.getenv(
+            "HUNTER_SYMBOL_INTERVAL_SECONDS",
+            str(DEFAULT_SYMBOL_INTERVAL_SECONDS),
+        )
+    )
+    subscriber_poll_seconds = float(
+        os.getenv(
+            "HUNTER_SUBSCRIBER_POLL_SECONDS",
+            str(DEFAULT_SUBSCRIBER_POLL_SECONDS),
+        )
+    )
+
+    catalogs = None
+    while catalogs is None and not stop_event.is_set():
+        try:
+            catalogs = await asyncio.to_thread(
+                fetch_symbols.fetch_symbols,
+                symbols_url,
+                timeout=timeout,
+            )
+        except RuntimeError as error:
+            logger.error("No se pudo consultar /symbols: %s; reintento en 30 s", error)
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=30)
+            except asyncio.TimeoutError:
+                pass
+
+    if stop_event.is_set() or catalogs is None:
+        return
+
     entries = [
         (source, symbol)
         for source, symbols in catalogs.items()
         for symbol in symbols
     ]
-    total = len(entries)
-    sent = 0
-    next_symbol_at = 0.0
-    for index, (source, symbol) in enumerate(entries, start=1):
-        wait_seconds = next_symbol_at - time.monotonic()
-        if wait_seconds > 0:
-            logger.info("Siguiente símbolo en %.0f segundos", wait_seconds)
-            time.sleep(wait_seconds)
-        next_symbol_at = time.monotonic() + interval_seconds
-        try:
-            candles = fetch_market_candles(
-                base_url,
-                source,
-                symbol,
-                timeframe=DEFAULT_TIMEFRAME,
-                limit=limit,
-                timeout=timeout,
-            )
-            if not candles:
-                logger.warning("[%d/%d] %s %s: no hay velas", index, total, source, symbol)
-                continue
-            chart = {
-                "source": source,
-                "symbol": symbol,
-                "candles": candles,
-                "indicators": calculate_squeeze(candles),
-            }
-        except MarketTimeoutError as error:
-            logger.error(
-                "[%d/%d] %s %s: %s; se detiene el envío",
-                index,
-                total,
-                source,
-                symbol,
-                error,
-            )
-            return 1
-        except (RuntimeError, ValueError) as error:
-            logger.warning("[%d/%d] %s %s: %s", index, total, source, symbol, error)
-            continue
+    if not entries:
+        logger.error("/symbols no devolvió símbolos para escanear")
+        return
 
-        image, state = _make_chart_image(chart, plt, mdates)
-        caption = f"Binance {source.removeprefix('binance-')} · {symbol} · 4h · {state}"
-        try:
-            for chat_id in sorted(chat_ids):
-                send_photo(
-                    token,
-                    str(chat_id),
-                    image,
-                    caption,
-                    api_url=telegram_api_url,
-                )
-        except RuntimeError as error:
-            logger.error("[%d/%d] Telegram: %s; se detiene el envío", index, total, error)
-            return 1
-
-        sent += 1
-        logger.info(
-            "[%d/%d] enviado a %d suscriptor(es): %s %s",
-            index,
-            total,
-            len(chat_ids),
-            source,
-            symbol,
-        )
-
-    logger.info("Finalizado: %d de %d imágenes enviadas a Telegram", sent, total)
-    return 0 if sent else 1
-
-
-def wait_for_subscribers(store: SubscriberStore, poll_seconds: float) -> set[int]:
-    """Espera hasta que el bot guarde al menos un usuario con /subscribe."""
     logger.info(
-        "Esperando suscriptores de Telegram en %s; envía /subscribe al bot",
-        store.path,
+        "Escáner Telegram iniciado: %d símbolos, intervalo %.0f s",
+        len(entries),
+        interval_seconds,
     )
-    while True:
-        subscribers = store.load()
-        if subscribers:
-            logger.info("Suscriptores listos: %d", len(subscribers))
-            return subscribers
-        time.sleep(poll_seconds)
+    if not subscribers:
+        logger.info("Esperando /subscribe antes de consultar el primer símbolo")
+    next_symbol_at = 0.0
+    while not stop_event.is_set():
+        for index, (source, symbol) in enumerate(entries, start=1):
+            while not subscribers and not stop_event.is_set():
+                await asyncio.sleep(subscriber_poll_seconds)
+            if stop_event.is_set():
+                return
+
+            while True:
+                wait_seconds = next_symbol_at - time.monotonic()
+                if wait_seconds > 0:
+                    try:
+                        await asyncio.wait_for(
+                            stop_event.wait(),
+                            timeout=wait_seconds,
+                        )
+                    except asyncio.TimeoutError:
+                        pass
+                    if stop_event.is_set():
+                        return
+                if subscribers:
+                    break
+                while not subscribers and not stop_event.is_set():
+                    await asyncio.sleep(subscriber_poll_seconds)
+                if stop_event.is_set():
+                    return
+
+            next_symbol_at = time.monotonic() + interval_seconds
+            try:
+                candles = await asyncio.to_thread(
+                    fetch_market_candles,
+                    market_url,
+                    source,
+                    symbol,
+                    timeframe=DEFAULT_TIMEFRAME,
+                    limit=limit,
+                    timeout=timeout,
+                )
+                if not candles:
+                    logger.warning("[%d/%d] %s %s: no hay velas", index, len(entries), source, symbol)
+                    continue
+                chart = {
+                    "source": source,
+                    "symbol": symbol,
+                    "candles": candles,
+                    "indicators": calculate_squeeze(candles),
+                }
+                image, state = _make_chart_image(chart, plt, mdates)
+            except (RuntimeError, ValueError) as error:
+                logger.warning("[%d/%d] %s %s: %s", index, len(entries), source, symbol, error)
+                continue
+
+            caption = f"Binance {source.removeprefix('binance-')} · {symbol} · 4h · {state}"
+            delivered = 0
+            for chat_id in tuple(subscribers):
+                if chat_id not in subscribers:
+                    continue
+                try:
+                    await bot.send_photo(
+                        chat_id=chat_id,
+                        photo=BufferedInputFile(image, filename="squeeze.png"),
+                        caption=caption,
+                    )
+                    delivered += 1
+                except Exception:
+                    logger.exception("No se pudo enviar el gráfico %s a un suscriptor", symbol)
+            logger.info(
+                "[%d/%d] %s %s enviado a %d suscriptor(es)",
+                index,
+                len(entries),
+                source,
+                symbol,
+                delivered,
+            )
+
+        logger.info("Ciclo de símbolos completado; empieza otro")
 
 
 def _plot_symbol_catalog(
@@ -734,25 +771,39 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
     args = parse_args(argv)
-    telegram_token = (
-        os.getenv("HUNTER_TELEGRAM_BOT_TOKEN")
-        or os.getenv("MONITOR_TELEGRAM_BOT_TOKEN")
-        or ""
-    ).strip()
-    telegram_api_url = (
-        os.getenv("HUNTER_TELEGRAM_API_URL") or "https://api.telegram.org"
-    ).strip()
-    if args.mode == "normal" and not telegram_token:
-        print(
-            "error: normal requiere HUNTER_TELEGRAM_BOT_TOKEN "
-            "(o MONITOR_TELEGRAM_BOT_TOKEN)",
-            file=sys.stderr,
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        stream=sys.stderr,
+    )
+
+    if args.mode == "normal":
+        os.environ["HUNTER_MODE"] = "normal"
+        os.environ["UI_SYMBOLS_URL"] = args.symbols_url
+        os.environ["UI_MARKET_URL"] = args.market_url
+        os.environ["HUNTER_CANDLE_LIMIT"] = str(args.limit)
+        os.environ["HUNTER_HTTP_TIMEOUT_SECONDS"] = str(args.timeout)
+        os.environ["HUNTER_SYMBOL_INTERVAL_SECONDS"] = str(args.interval_seconds)
+        os.environ["HUNTER_SUBSCRIBER_POLL_SECONDS"] = str(
+            args.subscriber_poll_seconds
         )
-        return 1
+        try:
+            from monitor.bot import run as run_monitor
+
+            logger.info("Modo normal: bot y escáner compartirán el mismo proceso")
+            asyncio.run(run_monitor())
+        except KeyboardInterrupt:
+            logger.info("Interrumpido por el usuario")
+            return 130
+        except Exception as error:
+            logger.exception("No se pudo iniciar el bot de Telegram: %s", error)
+            return 1
+        return 0
+
     try:
         import matplotlib
 
-        matplotlib.use("WebAgg" if args.mode == "test" else "Agg")
+        matplotlib.use("WebAgg")
         import matplotlib.pyplot as plt
         import matplotlib.dates as mdates
     except (ImportError, ValueError) as error:
@@ -764,11 +815,6 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
-        stream=sys.stderr,
-    )
     try:
         catalogs = fetch_symbols.fetch_symbols(
             args.symbols_url,
@@ -784,42 +830,18 @@ def main(argv: list[str] | None = None) -> int:
         len(catalogs["binance-spot"]),
     )
     plt.style.use("dark_background")
-    if args.mode == "test":
-        logger.info(
-            "Abriendo la UI; las velas se consultarán al seleccionar cada símbolo"
-        )
-        logger.info("La UI de Matplotlib se abrirá en el navegador (WebAgg)")
-        _plot_symbol_catalog(
-            catalogs,
-            args.market_url,
-            args.limit,
-            args.timeout,
-            plt,
-            mdates,
-        )
-        return 0
-
-    try:
-        subscribers = wait_for_subscribers(
-            SubscriberStore(),
-            args.subscriber_poll_seconds,
-        )
-    except KeyboardInterrupt:
-        logger.info("Interrumpido mientras esperaba suscriptores")
-        return 130
-
-    return _send_catalog_to_telegram(
+    logger.info(
+        "Abriendo la UI; las velas se consultarán al seleccionar cada símbolo"
+    )
+    logger.info("La UI de Matplotlib se abrirá en el navegador (WebAgg)")
+    _plot_symbol_catalog(
         catalogs,
         args.market_url,
         args.limit,
-        args.timeout,
-        telegram_token,
-        subscribers,
-        telegram_api_url,
-        args.interval_seconds,
         plt,
         mdates,
     )
+    return 0
 
 
 if __name__ == "__main__":

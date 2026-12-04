@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import visualize_squeeze
@@ -40,17 +40,6 @@ class VisualizeSqueezeTests(unittest.TestCase):
         self.assertEqual(args.mode, "normal")
         self.assertEqual(args.interval_seconds, 60)
         self.assertEqual(args.subscriber_poll_seconds, 5)
-
-    @patch("visualize_squeeze.time.sleep")
-    def test_wait_for_subscribers_polls_until_someone_subscribes(self, sleep_mock) -> None:
-        store = Mock()
-        store.path = Path("/tmp/subscribers.json")
-        store.load.side_effect = [set(), {12345}]
-
-        subscribers = visualize_squeeze.wait_for_subscribers(store, 5)
-
-        self.assertEqual(subscribers, {12345})
-        sleep_mock.assert_called_once_with(5)
 
     def test_parse_market_candles_validates_and_preserves_rows(self) -> None:
         candles = [

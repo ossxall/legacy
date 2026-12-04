@@ -1,2 +1,4 @@
 matplotlib>=3.8,<4
 tornado>=6.3,<7
+aiogram>=3.13,<4
+PyYAML>=6,<7

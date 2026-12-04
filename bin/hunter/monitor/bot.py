@@ -6,6 +6,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import os
 import sqlite3
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -447,7 +448,7 @@ def create_dispatcher(
             "Monitor de salud de servicios live. No requiere autenticación.\n"
             f"Comando: /status <servicio>\n"
             f"Servicios: {services}\n"
-            "También puedes usar /status all, /status ip, /subscribe, "
+            "También puedes usar /status all, /status ip, /subscribe o /subscribo, "
             "/unsubscribe y /subscribe-test."
         )
 
@@ -461,7 +462,7 @@ def create_dispatcher(
                 signal_subscribers.add(user.id)
         await message.answer("Se cerró la suscripción a avisos y gráficos.")
 
-    @router.message(Command("subscribe"))
+    @router.message(Command("subscribe", "subscribo"))
     async def subscribe_to_signals(message: Message) -> None:
         logger.info("/subscribe recibido")
         if message.chat.type != "private":
@@ -622,6 +623,7 @@ async def run() -> None:
     dispatcher = create_dispatcher(config, subscribers, persist_subscribers)
     stop_signal_monitor = asyncio.Event()
     signal_monitor_task: asyncio.Task | None = None
+    hunter_scan_task: asyncio.Task | None = None
     try:
         # Verifica las credenciales antes de iniciar el polling para poder dar
         # una instrucción útil si Telegram rechaza el token configurado.
@@ -633,6 +635,28 @@ async def run() -> None:
         signal_monitor_task = asyncio.create_task(
             watch_signal_changes(bot, config, subscribers, stop_signal_monitor)
         )
+        if os.getenv("HUNTER_MODE", "test").strip().lower() == "normal":
+            try:
+                from ..visualize_squeeze import run_telegram_scanner
+            except ImportError:
+                from visualize_squeeze import run_telegram_scanner
+
+            async def run_scanner() -> None:
+                try:
+                    await run_telegram_scanner(
+                        bot,
+                        subscribers,
+                        stop_signal_monitor,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("El escáner de Hunter terminó con un error")
+
+            hunter_scan_task = asyncio.create_task(
+                run_scanner()
+            )
+            logger.info("Escáner de imágenes integrado en el bot")
         await dispatcher.start_polling(
             bot,
             polling_timeout=config.polling_timeout_seconds,
@@ -652,10 +676,12 @@ async def run() -> None:
         raise SystemExit(1) from None
     finally:
         stop_signal_monitor.set()
-        if signal_monitor_task is not None:
-            signal_monitor_task.cancel()
+        for task in (signal_monitor_task, hunter_scan_task):
+            if task is None:
+                continue
+            task.cancel()
             try:
-                await signal_monitor_task
+                await task
             except asyncio.CancelledError:
                 pass
         await bot.session.close()
