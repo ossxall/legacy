@@ -58,6 +58,8 @@ struct AdxSlope {
     previous: f64,
     latest: f64,
     delta: f64,
+    elapsed_bars: f64,
+    delta_per_bar: f64,
     angle_degrees: f64,
 }
 
@@ -237,7 +239,7 @@ pub fn show(
     show_slope_compass_box(
         ui,
         *plot_response.transform.frame(),
-        latest_adx_slope(&data.points),
+        latest_adx_slope(&data.points, shared::timeframe_seconds(timeframe)),
         feed_id,
         chart_id,
     );
@@ -454,7 +456,7 @@ fn show_slope_compass_box(
         painter.text(
             egui::pos2(text_left, box_rect.top() + 54.0),
             egui::Align2::LEFT_CENTER,
-            format!("Δ {:+.2}", slope.delta),
+            format!("Δ/bar {:+.2}", slope.delta_per_bar),
             egui::FontId::monospace(TEXT_SM),
             TEXT,
         );
@@ -472,8 +474,12 @@ fn show_slope_compass_box(
         || "Waiting for two valid ADX values.".to_owned(),
         |slope| {
             format!(
-                "Center: penultimate ADX {:.2}; latest ADX {:.2}; change {:+.2}. Angle uses atan(change / 10), so 10 ADX points per bar equal 45°.",
-                slope.previous, slope.latest, slope.delta
+                "Center: penultimate ADX {:.2}; latest ADX {:.2}; total change {:+.2} across {:.2} bars ({:+.2} ADX per bar). Angle uses atan(per-bar change / 10), so 10 ADX points per bar equal 45°.",
+                slope.previous,
+                slope.latest,
+                slope.delta,
+                slope.elapsed_bars,
+                slope.delta_per_bar,
             )
         },
     );
@@ -504,20 +510,41 @@ fn paint_slope_compass(painter: &egui::Painter, rect: egui::Rect, slope: Option<
     painter.circle_filled(center, 2.5, TEXT);
 }
 
-fn latest_adx_slope(points: &[AdxPoint]) -> Option<AdxSlope> {
-    let mut latest_values = points
-        .iter()
-        .rev()
-        .filter_map(|point| point.adx.filter(|value| value.is_finite()));
-    let latest = latest_values.next()?;
-    let previous = latest_values.next()?;
+fn latest_adx_slope(points: &[AdxPoint], timeframe_seconds: f64) -> Option<AdxSlope> {
+    let mut latest_values = points.iter().rev().filter_map(|point| {
+        point
+            .adx
+            .filter(|value| value.is_finite())
+            .map(|adx| (point.time, adx))
+    });
+    let (latest_time, latest) = latest_values.next()?;
+    let (previous_time, previous) = latest_values.next()?;
+    let elapsed_seconds = latest_time - previous_time;
+    if !latest_time.is_finite()
+        || !previous_time.is_finite()
+        || !timeframe_seconds.is_finite()
+        || timeframe_seconds <= 0.0
+        || !elapsed_seconds.is_finite()
+        || elapsed_seconds <= 0.0
+    {
+        return None;
+    }
+
+    let elapsed_bars = elapsed_seconds / timeframe_seconds;
+    if !elapsed_bars.is_finite() || elapsed_bars <= 0.0 {
+        return None;
+    }
+
     let delta = latest - previous;
+    let delta_per_bar = delta / elapsed_bars;
 
     Some(AdxSlope {
         previous,
         latest,
         delta,
-        angle_degrees: delta.atan2(SLOPE_ANGLE_SCALE).to_degrees(),
+        elapsed_bars,
+        delta_per_bar,
+        angle_degrees: delta_per_bar.atan2(SLOPE_ANGLE_SCALE).to_degrees(),
     })
 }
 
@@ -820,16 +847,18 @@ mod tests {
 
     #[test]
     fn slope_compass_uses_the_last_two_adx_values_and_preserves_direction() {
-        let rising = latest_adx_slope(&adx_points(&[20.0, 30.0])).unwrap();
+        let rising = latest_adx_slope(&adx_points(&[20.0, 30.0]), 1.0).unwrap();
         assert_eq!(rising.previous, 20.0);
         assert_eq!(rising.latest, 30.0);
         assert_eq!(rising.delta, 10.0);
+        assert_eq!(rising.elapsed_bars, 1.0);
+        assert_eq!(rising.delta_per_bar, 10.0);
         assert!((rising.angle_degrees - 45.0).abs() < 1.0e-12);
 
-        let falling = latest_adx_slope(&adx_points(&[30.0, 20.0])).unwrap();
+        let falling = latest_adx_slope(&adx_points(&[30.0, 20.0]), 1.0).unwrap();
         assert!((falling.angle_degrees + 45.0).abs() < 1.0e-12);
 
-        let flat = latest_adx_slope(&adx_points(&[20.0, 20.0])).unwrap();
+        let flat = latest_adx_slope(&adx_points(&[20.0, 20.0]), 1.0).unwrap();
         assert_eq!(flat.angle_degrees, 0.0);
     }
 
@@ -838,10 +867,23 @@ mod tests {
         let mut points = adx_points(&[20.0, 25.0, 30.0]);
         points[2].adx = None;
 
-        let slope = latest_adx_slope(&points).unwrap();
+        let slope = latest_adx_slope(&points, 1.0).unwrap();
 
         assert_eq!(slope.previous, 20.0);
         assert_eq!(slope.latest, 25.0);
+    }
+
+    #[test]
+    fn slope_compass_normalizes_change_by_elapsed_bars() {
+        let mut points = adx_points(&[20.0, 30.0]);
+        points[1].time = 3.0;
+
+        let slope = latest_adx_slope(&points, 1.0).unwrap();
+
+        assert_eq!(slope.delta, 10.0);
+        assert_eq!(slope.elapsed_bars, 3.0);
+        assert!((slope.delta_per_bar - 10.0 / 3.0).abs() < 1.0e-12);
+        assert!((slope.angle_degrees - 18.43494882292201).abs() < 1.0e-12);
     }
 
     fn adx_points(values: &[f64]) -> Vec<AdxPoint> {
