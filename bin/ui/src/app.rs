@@ -656,6 +656,36 @@ impl ChartApp {
         }
     }
 
+    fn tab_keyboard_action(&mut self, ctx: &egui::Context) {
+        if self.tabs.len() < 2
+            || self.stop_loss_open
+            || self.initial_setup_open
+            || ctx.egui_wants_keyboard_input()
+        {
+            return;
+        }
+
+        let active_tab = self.active_tab;
+        let tab_count = self.tabs.len();
+        let selected_tab = ctx.input_mut(|input| {
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                adjacent_tab_index(active_tab, tab_count, egui::Key::ArrowUp)
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                adjacent_tab_index(active_tab, tab_count, egui::Key::ArrowDown)
+            } else {
+                None
+            }
+        });
+
+        if let Some(index) = selected_tab {
+            self.activate_tab(index);
+            self.logger.info(
+                Some(feed_label(&self.tabs[index].key)),
+                "Tab selected with keyboard",
+            );
+        }
+    }
+
     fn update_bar_close_sounds(&mut self, ctx: &egui::Context) {
         let now_ms = unix_time_ms();
         let mut next_close_delay_ms = None;
@@ -1456,6 +1486,7 @@ impl ChartApp {
 impl eframe::App for ChartApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.sync_symbol_catalog();
+        self.tab_keyboard_action(ui.ctx());
         let mut action = self.chart_page_keyboard_action(ui.ctx());
         let mut chart_area = None;
         let layout_revision_before_panel = self.chart_layout_revision;
@@ -1582,6 +1613,22 @@ impl eframe::App for ChartApp {
 
 fn feed_label(key: &FeedKey) -> String {
     format!("{}/{}/{}", key.source, key.symbol, key.timeframe)
+}
+
+fn adjacent_tab_index(active_tab: usize, tab_count: usize, key: egui::Key) -> Option<usize> {
+    if tab_count < 2 || active_tab >= tab_count {
+        return None;
+    }
+
+    match key {
+        egui::Key::ArrowUp => Some((active_tab + 1) % tab_count),
+        egui::Key::ArrowDown => Some(if active_tab == 0 {
+            tab_count - 1
+        } else {
+            active_tab - 1
+        }),
+        _ => None,
+    }
 }
 
 fn timeframe_millis(timeframe: &str) -> Option<u64> {
@@ -1777,9 +1824,10 @@ mod tests {
 
     use super::{
         ChartLayout, MAX_CHART_PAGES, MAX_CHARTS, SymbolFilterCache, add_chart_to_layout,
-        bar_close_countdown_seconds, bar_close_timestamp_ms, calculate_stop_loss_prices,
-        can_close_chart, catalog_status_message, chart_area_resize_delay, chart_area_size_changed,
-        chart_page_count, chart_page_for_chart_index, chart_page_range, chart_page_window_geometry,
+        adjacent_tab_index, bar_close_countdown_seconds, bar_close_timestamp_ms,
+        calculate_stop_loss_prices, can_close_chart, catalog_status_message,
+        chart_area_resize_delay, chart_area_size_changed, chart_page_count,
+        chart_page_for_chart_index, chart_page_range, chart_page_window_geometry,
         chart_window_geometry, choices_for_source, contains_ascii_case_insensitive,
         feed_key_from_catalog, format_countdown, format_market_price, price_tick_size_from_catalog,
         remove_chart_from_layout, source_label, source_options,
@@ -1797,6 +1845,17 @@ mod tests {
 
     fn ids(chart_layout: &ChartLayout) -> Vec<u64> {
         chart_layout.iter().map(|chart| chart.id).collect()
+    }
+
+    #[test]
+    fn arrow_keys_select_adjacent_tabs_and_wrap_around() {
+        assert_eq!(adjacent_tab_index(1, 3, egui::Key::ArrowUp), Some(2));
+        assert_eq!(adjacent_tab_index(2, 3, egui::Key::ArrowUp), Some(0));
+        assert_eq!(adjacent_tab_index(1, 3, egui::Key::ArrowDown), Some(0));
+        assert_eq!(adjacent_tab_index(0, 3, egui::Key::ArrowDown), Some(2));
+        assert_eq!(adjacent_tab_index(0, 1, egui::Key::ArrowDown), None);
+        assert_eq!(adjacent_tab_index(3, 3, egui::Key::ArrowUp), None);
+        assert_eq!(adjacent_tab_index(1, 3, egui::Key::ArrowLeft), None);
     }
 
     fn catalog_with(binance_futures: SourceCatalog) -> SymbolCatalog {
