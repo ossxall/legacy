@@ -513,6 +513,13 @@ async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
 
             signal = _detect_color_change_signal(chart["indicators"])
             if signal is None:
+                logger.info(
+                    "[%d/%d] %s %s: no se encontró patrón de señal",
+                    index,
+                    len(entries),
+                    source,
+                    symbol,
+                )
                 continue
 
             signal_id = (signal, int(candles[-1]["open_time"]))
