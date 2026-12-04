@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Poll Twelve Data for 4-hour OHLCV candles on a fixed interval."""
+"""Poll Twelve Data for 1-minute OHLCV candles on a fixed interval."""
 
 import argparse
 import json
@@ -14,10 +14,11 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 API_URL = "https://api.twelvedata.com/time_series"
-INTERVAL = "4h"
+INTERVAL = "1min"
 OUTPUT_SIZE = 1000
-POLL_INTERVAL_SECONDS = 5 * 60
+POLL_INTERVAL_SECONDS = 5
 REQUEST_TIMEOUT_SECONDS = 30
+DEFAULT_CURRENCY_PAIRS = "AUD/USD,NZD/USD"
 
 logger = logging.getLogger("twelve_data")
 
@@ -67,7 +68,7 @@ def load_api_key():
 
 
 def fetch_ohlcv(symbol, api_key):
-    """Fetch up to 1000 4h candles and keep only OHLCV fields."""
+    """Fetch up to 1000 1-minute candles and keep only OHLCV fields."""
     query = urlencode(
         {
             "symbol": symbol,
@@ -136,8 +137,8 @@ def poll_symbols(symbols, api_key):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description=(
-            "Consulta OHLCV de 4h (hasta 1000 velas) en Twelve Data "
-            "cada cinco minutos."
+            "Consulta OHLCV de 1m (hasta 1000 velas) en Twelve Data "
+            "cada cinco segundos."
         )
     )
     parser.add_argument(
@@ -145,8 +146,8 @@ def main(argv=None):
         nargs="*",
         metavar="SYMBOL",
         help=(
-            "símbolos opcionales; si se omiten, se leen de SYMBOL o "
-            "TWELVE_DATA_SYMBOLS en .env"
+            "símbolos opcionales; si se omiten, se leen de CURRENCY_PAIRS "
+            "(o de SYMBOL/TWELVE_DATA_SYMBOLS) en .env"
         ),
     )
     parser.add_argument(
@@ -158,12 +159,18 @@ def main(argv=None):
     load_dotenv()
 
     symbol_values = args.symbols or [
-        os.getenv("TWELVE_DATA_SYMBOLS") or os.getenv("SYMBOL", "")
+        os.getenv("CURRENCY_PAIRS")
+        or os.getenv("TWELVE_DATA_SYMBOLS")
+        or os.getenv("SYMBOL")
+        or DEFAULT_CURRENCY_PAIRS
     ]
     try:
         symbols = parse_symbols(symbol_values)
     except argparse.ArgumentTypeError as exc:
-        parser.error(f"{exc}; define SYMBOL o TWELVE_DATA_SYMBOLS en el .env")
+        parser.error(
+            f"{exc}; define CURRENCY_PAIRS en el .env, por ejemplo "
+            f"{DEFAULT_CURRENCY_PAIRS}"
+        )
 
     api_key = load_api_key()
     if not api_key:
