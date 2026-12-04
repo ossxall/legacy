@@ -11,7 +11,7 @@ use tokio::{sync::watch, time};
 
 use crate::app_log::AppLogger;
 
-const CATALOG_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+const CATALOG_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const CATALOG_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +35,6 @@ pub struct SourceCatalog {
     pub status: CatalogStatus,
     pub symbols: Arc<[String]>,
     pub records: Arc<[SymbolMetadata]>,
-    pub response_payload: Option<Arc<Value>>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -51,67 +50,41 @@ pub struct SymbolMetadata {
     pub raw_payload: Option<Value>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SymbolChoice {
-    pub symbol: String,
-}
-
 impl SourceCatalog {
     fn unavailable() -> Self {
         Self {
             status: CatalogStatus::Unavailable,
             symbols: Arc::from([]),
             records: Arc::from([]),
-            response_payload: None,
         }
     }
 
-    fn empty(response_payload: Arc<Value>) -> Self {
+    fn empty() -> Self {
         Self {
             status: CatalogStatus::Empty,
             symbols: Arc::from([]),
             records: Arc::from([]),
-            response_payload: Some(response_payload),
         }
     }
 
-    fn ready(
-        symbols: Arc<[String]>,
-        records: Arc<[SymbolMetadata]>,
-        response_payload: Arc<Value>,
-    ) -> Self {
+    fn ready(symbols: Arc<[String]>, records: Arc<[SymbolMetadata]>) -> Self {
         Self {
             status: CatalogStatus::Ready,
             symbols,
             records,
-            response_payload: Some(response_payload),
         }
     }
 
-    fn stale(
-        symbols: Arc<[String]>,
-        records: Arc<[SymbolMetadata]>,
-        response_payload: Option<Arc<Value>>,
-    ) -> Self {
+    fn stale(symbols: Arc<[String]>, records: Arc<[SymbolMetadata]>) -> Self {
         Self {
             status: CatalogStatus::Stale,
             symbols,
             records,
-            response_payload,
         }
     }
 
-    pub fn choices(&self) -> Vec<SymbolChoice> {
-        self.symbols
-            .iter()
-            .map(|symbol| SymbolChoice {
-                symbol: symbol.clone(),
-            })
-            .collect()
-    }
-
-    pub fn choice_label(&self, choice: &SymbolChoice) -> String {
-        choice.symbol.clone()
+    pub fn choice_label(&self, symbol: &str) -> String {
+        symbol.to_owned()
     }
 
     pub fn record_for_choice(&self, symbol: &str) -> Option<&SymbolMetadata> {
@@ -159,8 +132,6 @@ struct SymbolsResponse {
     symbols: Vec<String>,
     #[serde(default)]
     records: Vec<SymbolMetadata>,
-    #[serde(skip)]
-    payload: Value,
 }
 
 pub async fn run_catalog_worker(
@@ -238,7 +209,6 @@ pub async fn run_catalog_worker(
                                 SourceCatalog::stale(
                                     previous.symbols.clone(),
                                     previous.records.clone(),
-                                    previous.response_payload.clone(),
                                 )
                             };
                             (source.clone(), stale)
@@ -281,7 +251,7 @@ async fn fetch_catalogs(
 
 fn parse_symbols_catalog(body: &str) -> Result<BTreeMap<String, SourceCatalog>, String> {
     let payload: Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
-    let Some(sources) = payload.as_object() else {
+    let Value::Object(sources) = payload else {
         return Err("the /symbols response must be an object of sources".to_owned());
     };
     if sources.is_empty() {
@@ -289,24 +259,26 @@ fn parse_symbols_catalog(body: &str) -> Result<BTreeMap<String, SourceCatalog>, 
     }
 
     let mut catalogs = BTreeMap::new();
-    for (source, source_payload) in sources {
+    for (source, mut source_payload) in sources {
         if !matches!(
             source.as_str(),
             "binance-futures" | "binance-spot" | "twelvedata"
         ) {
             return Err(format!("unsupported catalog source: {source}"));
         }
-        let response = parse_symbols_response(&source_payload.to_string(), source)
+        // Twelve Data's feed uses the selected symbol directly; its per-symbol
+        // records are not needed by the UI or feed. Drop them before decoding so
+        // large catalogs do not create another in-memory copy of every record.
+        let preserve_raw_records = source != "twelvedata";
+        if !preserve_raw_records && let Value::Object(fields) = &mut source_payload {
+            fields.remove("records");
+        }
+        let response = parse_symbols_value(source_payload, &source, preserve_raw_records)
             .map_err(|error| format!("invalid {source} catalog: {error}"))?;
-        let response_payload = Arc::new(source_payload.clone());
         let catalog = if response.symbols.is_empty() {
-            SourceCatalog::empty(response_payload)
+            SourceCatalog::empty()
         } else {
-            SourceCatalog::ready(
-                response.symbols.into(),
-                response.records.into(),
-                response_payload,
-            )
+            SourceCatalog::ready(response.symbols.into(), response.records.into())
         };
         catalogs.insert(source.clone(), catalog);
     }
@@ -315,8 +287,20 @@ fn parse_symbols_catalog(body: &str) -> Result<BTreeMap<String, SourceCatalog>, 
 
 fn parse_symbols_response(body: &str, expected_source: &str) -> Result<SymbolsResponse, String> {
     let payload: Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
+    parse_symbols_value(payload, expected_source, true)
+}
+
+fn parse_symbols_value(
+    payload: Value,
+    expected_source: &str,
+    preserve_raw_records: bool,
+) -> Result<SymbolsResponse, String> {
+    let raw_records = preserve_raw_records
+        .then(|| payload.get("records").and_then(Value::as_array))
+        .flatten()
+        .map(|records| records.to_vec());
     let mut response: SymbolsResponse =
-        serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
+        serde_json::from_value(payload).map_err(|error| error.to_string())?;
     if response.source != expected_source {
         return Err(format!(
             "the key «{expected_source}» contains the catalog «{}»",
@@ -324,12 +308,11 @@ fn parse_symbols_response(body: &str, expected_source: &str) -> Result<SymbolsRe
         ));
     }
 
-    if let Some(raw_records) = payload.get("records").and_then(Value::as_array) {
+    if let Some(raw_records) = raw_records {
         for (record, raw_record) in response.records.iter_mut().zip(raw_records) {
-            record.raw_payload = Some(raw_record.clone());
+            record.raw_payload = Some(raw_record);
         }
     }
-    response.payload = payload;
     Ok(response)
 }
 
@@ -401,14 +384,27 @@ mod tests {
             r#"{
                 "binance-futures":{"source":"binance-futures","count":1,"symbols":["BTCUSDT"]},
                 "binance-spot":{"source":"binance-spot","count":1,"symbols":["BTCUSDC"]},
-                "twelvedata":{"source":"twelvedata","count":1,"symbols":["EUR/USD"]}
+                "twelvedata":{
+                    "source":"twelvedata",
+                    "count":3,
+                    "symbols":["AAPL","BTC/USD","EUR/USD"],
+                    "records":[
+                        {"rank":1,"symbol":"AAPL","source_data":null},
+                        {"rank":2,"symbol":"BTC/USD","source_data":null},
+                        {"rank":3,"symbol":"EUR/USD","source_data":null}
+                    ]
+                }
             }"#,
         )
         .unwrap();
 
         assert_eq!(catalogs["binance-futures"].symbols.as_ref(), ["BTCUSDT"]);
         assert_eq!(catalogs["binance-spot"].symbols.as_ref(), ["BTCUSDC"]);
-        assert_eq!(catalogs["twelvedata"].symbols.as_ref(), ["EUR/USD"]);
+        assert_eq!(
+            catalogs["twelvedata"].symbols.as_ref(),
+            ["AAPL", "BTC/USD", "EUR/USD"]
+        );
+        assert!(catalogs["twelvedata"].records.is_empty());
     }
 
     #[test]
@@ -449,8 +445,5 @@ mod tests {
             response.records[0].raw_payload.as_ref().unwrap()["future_field"],
             true
         );
-        assert_eq!(response.payload["service_metadata"], json!({"version": 1}));
-        assert_eq!(response.payload["count"], 1);
-        assert_eq!(response.payload["updated_at"], "2026-12-02T00:00:00+00:00");
     }
 }
