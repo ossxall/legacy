@@ -266,9 +266,9 @@ def _draw_squeeze_axes(price_axis, squeeze_axis, chart: dict, mdates) -> str:
     )
     squeeze_axis.axhline(0, color="#778899", linewidth=0.7)
 
-    detection = _color_change_detection(rows)
-    if detection is not None:
-        _signal, start_index, end_index = detection
+    active_range = _active_valley_range(rows)
+    if active_range is not None:
+        start_index, end_index = active_range
         start_time = timestamps[start_index]
         end_time = timestamps[end_index]
         region_start = start_time - candle_width / 2
@@ -281,42 +281,64 @@ def _draw_squeeze_axes(price_axis, squeeze_axis, chart: dict, mdates) -> str:
                 alpha=0.08,
                 zorder=0.5,
             )
-            axis.axvline(
+            if start_index == end_index:
+                axis.axvline(
+                    start_time,
+                    color="#FFFFFF",
+                    linestyle="--",
+                    linewidth=1.2,
+                    zorder=6,
+                )
+            else:
+                axis.axvline(
+                    start_time,
+                    color="#00E5FF",
+                    linestyle="--",
+                    linewidth=1.2,
+                    zorder=6,
+                )
+                axis.axvline(
+                    end_time,
+                    color="#FFD700",
+                    linestyle="--",
+                    linewidth=1.2,
+                    zorder=6,
+                )
+        if start_index == end_index:
+            squeeze_axis.text(
                 start_time,
+                0.96,
+                "INICIO / FIN",
+                transform=squeeze_axis.get_xaxis_transform(),
+                color="#FFFFFF",
+                fontsize=8,
+                fontweight="bold",
+                ha="center",
+                va="top",
+            )
+        else:
+            squeeze_axis.text(
+                start_time,
+                0.96,
+                "INICIO",
+                transform=squeeze_axis.get_xaxis_transform(),
                 color="#00E5FF",
-                linestyle="--",
-                linewidth=1.2,
-                zorder=6,
+                fontsize=8,
+                fontweight="bold",
+                ha="left",
+                va="top",
             )
-            axis.axvline(
+            squeeze_axis.text(
                 end_time,
+                0.96,
+                "FIN",
+                transform=squeeze_axis.get_xaxis_transform(),
                 color="#FFD700",
-                linestyle="--",
-                linewidth=1.2,
-                zorder=6,
+                fontsize=8,
+                fontweight="bold",
+                ha="right",
+                va="top",
             )
-        squeeze_axis.text(
-            start_time,
-            0.96,
-            "INICIO",
-            transform=squeeze_axis.get_xaxis_transform(),
-            color="#00E5FF",
-            fontsize=8,
-            fontweight="bold",
-            ha="left",
-            va="top",
-        )
-        squeeze_axis.text(
-            end_time,
-            0.96,
-            "FIN",
-            transform=squeeze_axis.get_xaxis_transform(),
-            color="#FFD700",
-            fontsize=8,
-            fontweight="bold",
-            ha="right",
-            va="top",
-        )
 
     latest = rows[-1]
     if latest["sqz_on"] is True:
@@ -367,41 +389,49 @@ def _make_chart_image(chart: dict, plt, mdates) -> tuple[bytes, str]:
     return image.getvalue(), state
 
 
+def _active_valley_range(rows: list[dict]) -> tuple[int, int] | None:
+    """Delimita el tramo actual de momentum del mismo lado del cero."""
+    if not rows:
+        return None
+
+    current_value = rows[-1].get("val")
+    if current_value is None or current_value == 0:
+        return None
+
+    is_negative = current_value < 0
+    valley_start = len(rows) - 1
+    while valley_start > 0:
+        value = rows[valley_start - 1].get("val")
+        if value is None or value == 0 or (value < 0) != is_negative:
+            break
+        valley_start -= 1
+
+    return valley_start, len(rows) - 1
+
+
 def _color_change_detection(rows: list[dict]) -> tuple[str, int, int] | None:
     """Devuelve señal e índices que delimitan el valle activo detectado."""
-    if len(rows) < 2:
+    active_range = _active_valley_range(rows)
+    if active_range is None:
         return None
 
-    current = rows[-1]
+    valley_start, valley_end = active_range
+    if valley_start == valley_end:
+        return None
+
+    current = rows[valley_end]
     current_value = current.get("val")
-    if current_value is None:
-        return None
+    forming_bars = rows[valley_start:valley_end]
 
-    # El valle activo termina al cruzar el cero. Las barras del valle anterior
-    # quedan fuera, aunque tengan colores que coincidan con el patrón buscado.
+    # El signo delimita el valle activo; los colores de segmentos anteriores
+    # no se usan para confirmar el patrón.
     if current_value < 0 and current.get("bcolor") == "maroon":
-        valley_start = len(rows) - 1
-        while valley_start > 0:
-            value = rows[valley_start - 1].get("val")
-            if value is None or value >= 0:
-                break
-            valley_start -= 1
-
-        forming_bars = rows[valley_start:-1]
         if forming_bars and all(row.get("bcolor") == "red" for row in forming_bars):
-            return "valle rojo", valley_start, len(rows) - 1
+            return "valle rojo", valley_start, valley_end
 
     if current_value > 0 and current.get("bcolor") == "green":
-        valley_start = len(rows) - 1
-        while valley_start > 0:
-            value = rows[valley_start - 1].get("val")
-            if value is None or value <= 0:
-                break
-            valley_start -= 1
-
-        forming_bars = rows[valley_start:-1]
         if forming_bars and all(row.get("bcolor") == "lime" for row in forming_bars):
-            return "valle verde", valley_start, len(rows) - 1
+            return "valle verde", valley_start, valley_end
 
     return None
 
@@ -698,9 +728,15 @@ def _plot_symbol_catalog(
     def draw_chart(chart: dict, position: int, total: int) -> None:
         state = _draw_squeeze_axes(price_axis, squeeze_axis, chart, mdates)
         market_name = "Futures" if chart["source"] == "binance-futures" else "Spot"
+        active_range = _active_valley_range(chart["indicators"])
+        range_label = (
+            f" · tramo activo: velas {active_range[0] + 1}–{active_range[1] + 1}"
+            if active_range is not None
+            else " · tramo activo: no disponible"
+        )
         figure.suptitle(
             f"Binance {market_name} · {chart['symbol']} · {DEFAULT_TIMEFRAME} "
-            f"· {position}/{total} · {state}"
+            f"· {position}/{total} · {state}{range_label}"
             + (f" · {current['message']}" if current["message"] else "")
         )
         figure.canvas.draw()
@@ -844,6 +880,7 @@ def _plot_symbol_catalog(
         0.5,
         0.025,
         "Elige un mercado, busca un símbolo y usa Anterior/Siguiente · "
+        "Área azul = tramo evaluado; INICIO/FIN marcan los límites · "
         "Los datos se consultan al abrir cada gráfico",
         ha="center",
         color="#DCDCDC",
@@ -1021,6 +1058,7 @@ def main(argv: list[str] | None = None) -> int:
         catalogs,
         args.market_url,
         args.limit,
+        args.timeout,
         plt,
         mdates,
     )

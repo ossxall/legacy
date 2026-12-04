@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
+from types import ModuleType, SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import visualize_squeeze
@@ -40,6 +42,57 @@ class VisualizeSqueezeTests(unittest.TestCase):
         self.assertEqual(args.mode, "normal")
         self.assertEqual(args.interval_seconds, 60)
         self.assertEqual(args.subscriber_poll_seconds, 5)
+
+    def test_test_mode_passes_timeout_to_symbol_catalog_ui(self) -> None:
+        matplotlib = ModuleType("matplotlib")
+        matplotlib.__path__ = []
+        matplotlib.use = Mock()
+        pyplot = ModuleType("matplotlib.pyplot")
+        pyplot.style = SimpleNamespace(use=Mock())
+        dates = ModuleType("matplotlib.dates")
+        matplotlib.pyplot = pyplot
+        matplotlib.dates = dates
+        catalogs = {"binance-futures": [], "binance-spot": []}
+
+        with (
+            patch.dict(
+                sys.modules,
+                {
+                    "matplotlib": matplotlib,
+                    "matplotlib.pyplot": pyplot,
+                    "matplotlib.dates": dates,
+                },
+            ),
+            patch.object(visualize_squeeze, "load_env_file"),
+            patch.object(
+                visualize_squeeze.fetch_symbols,
+                "fetch_symbols",
+                return_value=catalogs,
+            ),
+            patch.object(visualize_squeeze, "_plot_symbol_catalog") as plot_ui,
+        ):
+            result = visualize_squeeze.main(
+                [
+                    "--mode",
+                    "test",
+                    "--market-url",
+                    "http://market.test",
+                    "--limit",
+                    "75",
+                    "--timeout",
+                    "17",
+                ]
+            )
+
+        self.assertEqual(result, 0)
+        plot_ui.assert_called_once_with(
+            catalogs,
+            "http://market.test",
+            75,
+            17.0,
+            pyplot,
+            dates,
+        )
 
     def test_detects_red_valley_color_change(self) -> None:
         rows = [
@@ -132,6 +185,17 @@ class VisualizeSqueezeTests(unittest.TestCase):
             visualize_squeeze._color_change_detection(rows),
             ("valle rojo", 2, 4),
         )
+
+    def test_active_range_is_available_before_the_signal_is_confirmed(self) -> None:
+        rows = [
+            {"val": 1.0, "bcolor": "lime"},
+            {"val": 0.5, "bcolor": "green"},
+            {"val": -1.0, "bcolor": "red"},
+            {"val": -2.0, "bcolor": "red"},
+        ]
+
+        self.assertEqual(visualize_squeeze._active_valley_range(rows), (2, 3))
+        self.assertIsNone(visualize_squeeze._detect_color_change_signal(rows))
 
     def test_example_ohlcv_triggers_the_red_valley_signal_on_last_bar(self) -> None:
         chart = visualize_squeeze._make_example_chart()

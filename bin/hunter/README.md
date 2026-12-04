@@ -11,7 +11,9 @@
   el valle que se está formando: todas sus barras deben ser rojas antes de que
   la última pase a rojo oscuro, o verde lima antes de que pase a verde oscuro.
   El valle se delimita por el cruce del cero, así que los valles históricos no
-  afectan la detección. Una misma señal por vela no se reenvía en cada ciclo.
+  afectan la detección. En los gráficos, el tramo activo se sombrea en azul y
+  se marca con `INICIO` y `FIN`, incluso mientras aún se está formando. Una
+  misma señal por vela no se reenvía en cada ciclo.
 
 Para cambiar de modo, edita `HUNTER_MODE` en `.env.dev` o pasa `--mode test` /
 `--mode normal` a `run.sh`.
