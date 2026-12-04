@@ -7,23 +7,10 @@ pub mod binance;
 pub mod twelvedata;
 
 /// Provider adapter contract. Implementations return canonical normalized
-/// candles for both history and live updates.
+/// candles in the requested timeframe for both history and live updates.
 pub trait CandleSource: Send + Sync {
-    /// Fetch provider-native candles when it can answer a requested timeframe
-    /// more efficiently than downloading and resampling 1m bars.
-    fn fetch_native_timeframe_candles<'a>(
-        &'a self,
-        _symbol: &'a str,
-        _timeframe: &'a str,
-        _start_ms: i64,
-        _end_ms: i64,
-    ) -> Option<BoxFuture<'a, Result<Vec<Candle>>>> {
-        None
-    }
-
     /// Fetch normalized candles for the requested timeframe in the inclusive
-    /// time range, ordered by open time. Sources may return finer candles for
-    /// server-side resampling or provider-native candles for that timeframe.
+    /// time range, ordered by open time.
     fn fetch_candles<'a>(
         &'a self,
         symbol: &'a str,
@@ -33,8 +20,8 @@ pub trait CandleSource: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<Candle>>>;
 
     /// Subscribe to updates for the requested timeframe. Sources without a
-    /// native stream may poll and emit finer candles for server-side
-    /// resampling; each bar uses the shared normalized `Candle` representation.
+    /// native stream may poll that timeframe; each bar uses the shared
+    /// normalized `Candle` representation.
     fn subscribe<'a>(
         &'a self,
         symbol: &'a str,

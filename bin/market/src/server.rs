@@ -1,8 +1,6 @@
 use crate::{
     config::Config,
-    model::{
-        Candle, SUPPORTED_TIMEFRAMES, aggregate, bucket_start, shift_buckets, validate_timeframe,
-    },
+    model::{Candle, SUPPORTED_TIMEFRAMES, bucket_start, shift_buckets, validate_timeframe},
     sources::{self, CandleSource},
 };
 use axum::{
@@ -333,42 +331,12 @@ async fn load_history(
     let latest_bucket = bucket_start(now_ms, timeframe).map_err(anyhow::Error::msg)?;
     let first_bucket =
         shift_buckets(latest_bucket, timeframe, (limit - 1) as u64).map_err(anyhow::Error::msg)?;
-    if let Some(native_candles) =
-        source.fetch_native_timeframe_candles(symbol, timeframe, first_bucket, now_ms)
-    {
-        let mut candles = native_candles.await?;
-        candles.retain(|candle| candle.open_time >= first_bucket && candle.open_time <= now_ms);
-        candles.sort_by_key(|candle| candle.open_time);
-        candles.dedup_by_key(|candle| candle.open_time);
-        if candles.len() > limit {
-            candles.drain(..candles.len() - limit);
-        }
-        return Ok(candles);
-    }
-    let mut source_candles = source
+    let mut candles = source
         .fetch_candles(symbol, timeframe, first_bucket, now_ms)
         .await?;
-    source_candles.retain(|candle| candle.open_time >= first_bucket && candle.open_time <= now_ms);
-    Ok(resample_history(source_candles, timeframe, limit, now_ms)?)
-}
-
-fn resample_history(
-    mut source_candles: Vec<Candle>,
-    timeframe: &str,
-    limit: usize,
-    now_ms: i64,
-) -> anyhow::Result<Vec<Candle>> {
-    source_candles.sort_by_key(|candle| candle.open_time);
-    source_candles.dedup_by_key(|candle| candle.open_time);
-    let mut buckets = BTreeMap::<i64, Vec<Candle>>::new();
-    for candle in source_candles {
-        let start = bucket_start(candle.open_time, timeframe).map_err(anyhow::Error::msg)?;
-        buckets.entry(start).or_default().push(candle);
-    }
-    let mut candles = buckets
-        .values()
-        .map(|bucket| aggregate(bucket, timeframe, now_ms).map_err(anyhow::Error::msg))
-        .collect::<Result<Vec<_>, _>>()?;
+    candles.retain(|candle| candle.open_time >= first_bucket && candle.open_time <= now_ms);
+    candles.sort_by_key(|candle| candle.open_time);
+    candles.dedup_by_key(|candle| candle.open_time);
     if candles.len() > limit {
         candles.drain(..candles.len() - limit);
     }
@@ -413,24 +381,24 @@ async fn handle_websocket(
             return;
         }
     };
-    let mut current_source_candles = match source
+    let current_candle = match source
         .fetch_candles(&symbol, &timeframe, current_bucket, now_ms)
         .await
     {
         Ok(candles) => {
-            let candles = candles
+            let candle = candles
                 .into_iter()
                 .filter(|candle| bucket_start(candle.open_time, &timeframe) == Ok(current_bucket))
-                .collect::<Vec<_>>();
+                .max_by_key(|candle| candle.open_time);
             info!(
                 request_id,
                 route = "/live/market/ws",
                 phase = "initial_fetch",
                 status = "completed",
-                candle_count = candles.len(),
+                candle_count = usize::from(candle.is_some()),
                 "market WebSocket upstream request completed"
             );
-            candles
+            candle
         }
         Err(error) => {
             error!(
@@ -455,10 +423,7 @@ async fn handle_websocket(
             return;
         }
     };
-    current_source_candles.sort_by_key(|candle| candle.open_time);
-    let initial = current_source_candles
-        .last()
-        .and_then(|_| aggregate(&current_source_candles, &timeframe, now_ms).ok());
+    let initial = current_candle.clone();
     if send_json(
         &mut socket,
         &json!({
@@ -544,41 +509,22 @@ async fn handle_websocket(
                         }
                         if bucket > current_bucket {
                             current_bucket = bucket;
-                            current_source_candles.clear();
                         }
-                        if let Some(existing) = current_source_candles
-                            .iter_mut()
-                            .find(|existing| existing.open_time == candle.open_time)
+                        if send_json(
+                            &mut socket,
+                            &json!({
+                                "type": "candle",
+                                "symbol": symbol,
+                                "source": source_name,
+                                "timeframe": timeframe,
+                                "data": candle,
+                            }),
+                        )
+                        .await
+                        .is_err()
                         {
-                            *existing = candle;
-                        } else {
-                            current_source_candles.push(candle);
-                            current_source_candles.sort_by_key(|item| item.open_time);
-                        }
-                        match aggregate(
-                            &current_source_candles,
-                            &timeframe,
-                            chrono::Utc::now().timestamp_millis(),
-                        ) {
-                            Ok(candle) => {
-                                if send_json(
-                                    &mut socket,
-                                    &json!({
-                                        "type": "candle",
-                                        "symbol": symbol,
-                                        "source": source_name,
-                                        "timeframe": timeframe,
-                                        "data": candle,
-                                    }),
-                                )
-                                .await
-                                .is_err()
-                                {
-                                    outcome = "websocket_send_failed";
-                                    break;
-                                }
-                            }
-                            Err(error) => warn!(request_id, %error, "could not resample direct market update"),
+                            outcome = "websocket_send_failed";
+                            break;
                         }
                     }
                     Some(Err(error)) => {
@@ -796,7 +742,6 @@ async fn readyz_handler() -> Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rust_decimal::dec;
 
     #[test]
     fn request_payload_diagnostics_include_nested_source_fields() {
@@ -821,25 +766,6 @@ mod tests {
                 .iter()
                 .any(|field| field == "source_data.nested.items.label")
         );
-    }
-
-    fn candle(open_time: i64, open: i64, close: i64) -> Candle {
-        Candle {
-            open_time,
-            close_time: open_time + 59_999,
-            open: rust_decimal::Decimal::from(open),
-            high: rust_decimal::Decimal::from(close.max(open) + 1),
-            low: rust_decimal::Decimal::from(close.min(open) - 1),
-            close: rust_decimal::Decimal::from(close),
-            volume: dec!(2.0),
-            quote_volume: dec!(10.0),
-            trades: 3,
-            taker_buy_base: dec!(1.0),
-            taker_buy_quote: dec!(5.0),
-            source_candles: 1,
-            is_closed: true,
-            storage_source: "rest".to_string(),
-        }
     }
 
     #[test]
@@ -913,20 +839,5 @@ mod tests {
         };
         let error = validate_query(&query, true).unwrap_err();
         assert!(error.message.contains("timeframe"));
-    }
-
-    #[test]
-    fn resamples_direct_source_candles_chronologically() {
-        let candles = (0..10)
-            .map(|minute| candle(minute * 60_000, 100 + minute, 101 + minute))
-            .collect::<Vec<_>>();
-        let result = resample_history(candles, "5m", 2, 10 * 60_000).unwrap();
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0].open_time, 0);
-        assert_eq!(result[0].open, dec!(100.0));
-        assert_eq!(result[0].close, dec!(105.0));
-        assert_eq!(result[0].source_candles, 5);
-        assert!(result[0].is_closed);
-        assert_eq!(result[1].open_time, 5 * 60_000);
     }
 }

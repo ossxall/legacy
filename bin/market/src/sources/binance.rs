@@ -1,6 +1,6 @@
 use crate::{
     config::Config,
-    model::{Candle, SOURCE_INTERVAL},
+    model::Candle,
     normalization::{RawCandle, normalize_candle},
     sources::CandleSource,
 };
@@ -76,6 +76,7 @@ impl BinanceSource {
     async fn fetch_klines_page(
         &self,
         symbol: &str,
+        timeframe: &str,
         start_ms: i64,
         end_ms: i64,
     ) -> Result<Vec<Vec<Value>>> {
@@ -84,7 +85,7 @@ impl BinanceSource {
             let response = self
                 .client
                 .get(self.rest_url)
-                .query(&[("symbol", symbol), ("interval", SOURCE_INTERVAL)])
+                .query(&[("symbol", symbol), ("interval", timeframe)])
                 .query(&[
                     ("startTime", start_ms.to_string()),
                     ("endTime", end_ms.to_string()),
@@ -134,7 +135,7 @@ impl CandleSource for BinanceSource {
     fn fetch_candles<'a>(
         &'a self,
         symbol: &'a str,
-        _timeframe: &'a str,
+        timeframe: &'a str,
         start_ms: i64,
         end_ms: i64,
     ) -> BoxFuture<'a, Result<Vec<Candle>>> {
@@ -142,26 +143,28 @@ impl CandleSource for BinanceSource {
             let mut cursor = start_ms.max(0);
             let mut candles = Vec::new();
             while cursor <= end_ms {
-                let rows = self.fetch_klines_page(symbol, cursor, end_ms).await?;
+                let rows = self
+                    .fetch_klines_page(symbol, timeframe, cursor, end_ms)
+                    .await?;
                 if rows.is_empty() {
                     break;
                 }
 
-                let mut last_open_time = None;
+                let mut last_close_time = None;
                 for row in &rows {
                     let candle = rest_row_to_candle(row)?;
-                    last_open_time = Some(
-                        last_open_time
-                            .map_or(candle.open_time, |last: i64| last.max(candle.open_time)),
+                    last_close_time = Some(
+                        last_close_time
+                            .map_or(candle.close_time, |last: i64| last.max(candle.close_time)),
                     );
                     candles.push(candle);
                 }
 
-                let Some(last_open_time) = last_open_time else {
+                let Some(last_close_time) = last_close_time else {
                     break;
                 };
-                let next_cursor = last_open_time
-                    .checked_add(60_000)
+                let next_cursor = last_close_time
+                    .checked_add(1)
                     .context("Binance REST cursor overflowed")?;
                 if next_cursor <= cursor {
                     bail!("Binance REST cursor did not advance");
@@ -178,10 +181,14 @@ impl CandleSource for BinanceSource {
     fn subscribe<'a>(
         &'a self,
         symbol: &'a str,
-        _timeframe: &'a str,
+        timeframe: &'a str,
     ) -> BoxFuture<'a, Result<BoxStream<'a, Result<Candle>>>> {
         Box::pin(async move {
-            let url = format!("{}/{}@kline_1m", self.ws_url, symbol.to_ascii_lowercase());
+            let url = format!(
+                "{}/{}@kline_{timeframe}",
+                self.ws_url,
+                symbol.to_ascii_lowercase()
+            );
             let (socket, _) = timeout(self.ws_connect_timeout, connect_async(url))
                 .await
                 .context("Binance WebSocket connection timed out")?
@@ -194,7 +201,11 @@ impl CandleSource for BinanceSource {
                     loop {
                         match socket.next().await {
                             Some(Ok(Message::Text(text))) => {
-                                match parse_binance_kline(text.as_str(), &expected_symbol) {
+                                match parse_binance_kline(
+                                    text.as_str(),
+                                    &expected_symbol,
+                                    timeframe,
+                                ) {
                                     Ok(Some(candle)) => return Some((Ok(candle), socket)),
                                     Ok(None) => continue,
                                     Err(error) => return Some((Err(error), socket)),
@@ -241,7 +252,11 @@ fn rest_row_to_candle(row: &[Value]) -> Result<Candle> {
     )
 }
 
-fn parse_binance_kline(text: &str, expected_symbol: &str) -> Result<Option<Candle>> {
+fn parse_binance_kline(
+    text: &str,
+    expected_symbol: &str,
+    expected_timeframe: &str,
+) -> Result<Option<Candle>> {
     let value: Value = serde_json::from_str(text).context("invalid JSON")?;
     let data = value.get("data").unwrap_or(&value);
     if data.get("e").and_then(Value::as_str) != Some("kline") {
@@ -250,7 +265,7 @@ fn parse_binance_kline(text: &str, expected_symbol: &str) -> Result<Option<Candl
     let Some(kline) = data.get("k") else {
         return Ok(None);
     };
-    if kline.get("i").and_then(Value::as_str) != Some(SOURCE_INTERVAL) {
+    if kline.get("i").and_then(Value::as_str) != Some(expected_timeframe) {
         return Ok(None);
     }
     if kline
@@ -351,7 +366,9 @@ mod tests {
     #[test]
     fn parses_binance_kline_to_the_common_normalized_candle() {
         let payload = r#"{"e":"kline","k":{"t":60000,"T":119999,"s":"BTCUSDT","i":"1m","o":"100","c":"101","h":"102","l":"99","v":"5","n":10,"x":true,"q":"500","V":"2","Q":"200"}}"#;
-        let candle = parse_binance_kline(payload, "BTCUSDT").unwrap().unwrap();
+        let candle = parse_binance_kline(payload, "BTCUSDT", "1m")
+            .unwrap()
+            .unwrap();
         assert_eq!(candle.open_time, 60_000);
         assert_eq!(candle.close_time, 119_999);
         assert_eq!(candle.open, dec!(100.0));
@@ -360,7 +377,7 @@ mod tests {
         assert_eq!(candle.storage_source, "websocket");
         assert!(candle.is_closed);
         assert!(
-            parse_binance_kline(r#"{"result":null,"id":1}"#, "BTCUSDT")
+            parse_binance_kline(r#"{"result":null,"id":1}"#, "BTCUSDT", "1m")
                 .unwrap()
                 .is_none()
         );
@@ -369,7 +386,9 @@ mod tests {
     #[test]
     fn preserves_small_spot_prices_and_their_decimal_scale() {
         let payload = r#"{"e":"kline","k":{"t":60000,"T":119999,"s":"ADABTC","i":"1m","o":"0.0000026200","c":"0.0000026300","h":"0.0000026400","l":"0.0000026100","v":"12.3400","n":10,"x":true,"q":"0.0000324","V":"2.0000","Q":"0.0000052"}}"#;
-        let candle = parse_binance_kline(payload, "ADABTC").unwrap().unwrap();
+        let candle = parse_binance_kline(payload, "ADABTC", "1m")
+            .unwrap()
+            .unwrap();
 
         assert_eq!(candle.close.to_string(), "0.0000026300");
         assert_eq!(candle.volume.to_string(), "12.3400");
@@ -415,7 +434,9 @@ mod tests {
         .unwrap();
         let rest = rest_row_to_candle(&row).unwrap();
         let payload = r#"{"e":"kline","k":{"t":60000,"T":119999,"s":"BTCUSDT","i":"1m","o":"100","c":"101","h":"102","l":"99","v":"5","n":10,"x":true,"q":"500","V":"2","Q":"200"}}"#;
-        let stream = parse_binance_kline(payload, "BTCUSDT").unwrap().unwrap();
+        let stream = parse_binance_kline(payload, "BTCUSDT", "1m")
+            .unwrap()
+            .unwrap();
 
         assert_eq!(rest.open_time, stream.open_time);
         assert_eq!(rest.close_time, stream.close_time);
@@ -432,18 +453,27 @@ mod tests {
     }
 
     #[test]
-    fn ignores_non_one_minute_or_other_symbol_stream_events() {
+    fn ignores_wrong_timeframe_or_other_symbol_stream_events() {
         let five_minute = r#"{"e":"kline","k":{"t":60000,"T":299999,"s":"BTCUSDT","i":"5m","o":"100","c":"101","h":"102","l":"99","v":"5","n":10,"x":true,"q":"500","V":"2","Q":"200"}}"#;
         let other_symbol = r#"{"e":"kline","k":{"t":60000,"T":119999,"s":"ETHUSDT","i":"1m","o":"100","c":"101","h":"102","l":"99","v":"5","n":10,"x":true,"q":"500","V":"2","Q":"200"}}"#;
         assert!(
-            parse_binance_kline(five_minute, "BTCUSDT")
+            parse_binance_kline(five_minute, "BTCUSDT", "1m")
                 .unwrap()
                 .is_none()
         );
         assert!(
-            parse_binance_kline(other_symbol, "BTCUSDT")
+            parse_binance_kline(other_symbol, "BTCUSDT", "1m")
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn accepts_requested_non_minute_stream_timeframes() {
+        let four_hour = r#"{"e":"kline","k":{"t":0,"T":14399999,"s":"BTCUSDT","i":"4h","o":"100","c":"101","h":"102","l":"99","v":"5","n":10,"x":true,"q":"500","V":"2","Q":"200"}}"#;
+        let candle = parse_binance_kline(four_hour, "BTCUSDT", "4h")
+            .unwrap()
+            .unwrap();
+        assert_eq!(candle.close_time, 14_399_999);
     }
 }

@@ -1,6 +1,6 @@
 use crate::{
     config::Config,
-    model::{Candle, SOURCE_INTERVAL_MS},
+    model::{Candle, bucket_end, bucket_start, shift_buckets},
     normalization::{RawCandle, normalize_candle},
     sources::CandleSource,
 };
@@ -21,11 +21,9 @@ use tokio::{
 use tracing::warn;
 
 const TWELVE_DATA_URL: &str = "https://api.twelvedata.com/time_series";
-const TWELVE_DATA_INTERVAL: &str = "1min";
 const REST_PAGE_SIZE: usize = 5_000;
 const MAX_BACKOFF_SECS: u64 = 60;
 const MIN_REQUEST_INTERVAL: Duration = Duration::from_secs(8);
-const POLL_LOOKBACK_MS: i64 = 30 * 60 * 1_000;
 
 pub struct TwelveDataSource {
     client: Client,
@@ -61,10 +59,12 @@ impl TwelveDataSource {
     async fn fetch_page(
         &self,
         symbol: &str,
+        timeframe: &str,
         start_ms: i64,
         end_ms: i64,
         storage_source: &str,
     ) -> Result<Vec<Candle>> {
+        let interval = api_interval(timeframe)?;
         let start_date = format_datetime(start_ms)?;
         let end_date = format_datetime(end_ms)?;
         let output_size = REST_PAGE_SIZE.to_string();
@@ -82,7 +82,7 @@ impl TwelveDataSource {
                 .get(TWELVE_DATA_URL)
                 .query(&[
                     ("symbol", symbol),
-                    ("interval", TWELVE_DATA_INTERVAL),
+                    ("interval", interval),
                     ("outputsize", output_size.as_str()),
                     ("start_date", start_date.as_str()),
                     ("end_date", end_date.as_str()),
@@ -131,13 +131,14 @@ impl TwelveDataSource {
                 .json::<Value>()
                 .await
                 .map_err(|_| anyhow!("Twelve Data returned invalid JSON"))?;
-            return parse_response(payload, storage_source);
+            return parse_response(payload, timeframe, storage_source);
         }
     }
 
     async fn fetch_range(
         &self,
         symbol: &str,
+        timeframe: &str,
         start_ms: i64,
         end_ms: i64,
         storage_source: &str,
@@ -150,15 +151,15 @@ impl TwelveDataSource {
         let mut candles = Vec::new();
         while cursor <= end_ms {
             let page = self
-                .fetch_page(symbol, cursor, end_ms, storage_source)
+                .fetch_page(symbol, timeframe, cursor, end_ms, storage_source)
                 .await?;
             if page.is_empty() {
                 break;
             }
 
-            let last_open_time = page
+            let last_close_time = page
                 .iter()
-                .map(|candle| candle.open_time)
+                .map(|candle| candle.close_time)
                 .max()
                 .context("Twelve Data returned an empty candle page")?;
             candles.extend(
@@ -166,13 +167,13 @@ impl TwelveDataSource {
                     .filter(|candle| candle.open_time >= start_ms && candle.open_time <= end_ms),
             );
 
-            let next_cursor = last_open_time
-                .checked_add(SOURCE_INTERVAL_MS)
+            let next_cursor = last_close_time
+                .checked_add(1)
                 .context("Twelve Data REST cursor overflowed")?;
             if next_cursor <= cursor {
                 bail!("Twelve Data REST cursor did not advance");
             }
-            if last_open_time >= end_ms {
+            if last_close_time >= end_ms {
                 break;
             }
             cursor = next_cursor;
@@ -185,35 +186,46 @@ impl CandleSource for TwelveDataSource {
     fn fetch_candles<'a>(
         &'a self,
         symbol: &'a str,
-        _timeframe: &'a str,
+        timeframe: &'a str,
         start_ms: i64,
         end_ms: i64,
     ) -> BoxFuture<'a, Result<Vec<Candle>>> {
-        Box::pin(async move { self.fetch_range(symbol, start_ms, end_ms, "rest").await })
+        Box::pin(async move {
+            self.fetch_range(symbol, timeframe, start_ms, end_ms, "rest")
+                .await
+        })
     }
 
     fn subscribe<'a>(
         &'a self,
         symbol: &'a str,
-        _timeframe: &'a str,
+        timeframe: &'a str,
     ) -> BoxFuture<'a, Result<BoxStream<'a, Result<Candle>>>> {
         Box::pin(async move {
             let stream = stream::unfold(
                 (
                     self,
                     symbol.to_string(),
+                    timeframe.to_string(),
                     false,
                     None::<(i64, bool)>,
                     VecDeque::<Candle>::new(),
                 ),
-                |(source, symbol, should_wait, last_emitted, mut pending)| async move {
+                |(source, symbol, timeframe, should_wait, last_emitted, mut pending)| async move {
                     let mut should_wait = should_wait;
                     loop {
                         if let Some(candle) = pending.pop_front() {
                             let last_emitted = Some((candle.open_time, candle.is_closed));
                             return Some((
                                 Ok(candle),
-                                (source, symbol, should_wait, last_emitted, pending),
+                                (
+                                    source,
+                                    symbol,
+                                    timeframe,
+                                    should_wait,
+                                    last_emitted,
+                                    pending,
+                                ),
                             ));
                         }
 
@@ -223,9 +235,24 @@ impl CandleSource for TwelveDataSource {
                         should_wait = true;
 
                         let end_ms = Utc::now().timestamp_millis();
-                        let start_ms = polling_start_time(end_ms);
+                        let start_ms = match polling_start_time(end_ms, &timeframe) {
+                            Ok(start_ms) => start_ms,
+                            Err(error) => {
+                                return Some((
+                                    Err(error),
+                                    (
+                                        source,
+                                        symbol,
+                                        timeframe,
+                                        should_wait,
+                                        last_emitted,
+                                        pending,
+                                    ),
+                                ));
+                            }
+                        };
                         match source
-                            .fetch_range(&symbol, start_ms, end_ms, "polling")
+                            .fetch_range(&symbol, &timeframe, start_ms, end_ms, "polling")
                             .await
                         {
                             Ok(mut candles) => {
@@ -244,7 +271,14 @@ impl CandleSource for TwelveDataSource {
                             Err(error) => {
                                 return Some((
                                     Err(error),
-                                    (source, symbol, should_wait, last_emitted, pending),
+                                    (
+                                        source,
+                                        symbol,
+                                        timeframe,
+                                        should_wait,
+                                        last_emitted,
+                                        pending,
+                                    ),
                                 ));
                             }
                         }
@@ -256,8 +290,9 @@ impl CandleSource for TwelveDataSource {
     }
 }
 
-fn polling_start_time(end_ms: i64) -> i64 {
-    end_ms.saturating_sub(POLL_LOOKBACK_MS)
+fn polling_start_time(end_ms: i64, timeframe: &str) -> Result<i64> {
+    let current_bucket = bucket_start(end_ms, timeframe).map_err(anyhow::Error::msg)?;
+    shift_buckets(current_bucket, timeframe, 1).map_err(anyhow::Error::msg)
 }
 
 fn format_datetime(timestamp_ms: i64) -> Result<String> {
@@ -266,7 +301,7 @@ fn format_datetime(timestamp_ms: i64) -> Result<String> {
     Ok(datetime.format("%Y-%m-%d %H:%M:%S").to_string())
 }
 
-fn parse_response(payload: Value, storage_source: &str) -> Result<Vec<Candle>> {
+fn parse_response(payload: Value, timeframe: &str, storage_source: &str) -> Result<Vec<Candle>> {
     if payload.get("status").and_then(Value::as_str) == Some("error") {
         let message = payload
             .get("message")
@@ -284,8 +319,24 @@ fn parse_response(payload: Value, storage_source: &str) -> Result<Vec<Candle>> {
         .context("Twelve Data response does not contain a candle list")?;
     values
         .iter()
-        .map(|value| parse_candle(value, storage_source))
+        .map(|value| parse_candle(value, timeframe, storage_source))
         .collect()
+}
+
+fn api_interval(timeframe: &str) -> Result<&'static str> {
+    match timeframe {
+        "1m" => Ok("1min"),
+        "5m" => Ok("5min"),
+        "15m" => Ok("15min"),
+        "30m" => Ok("30min"),
+        "1h" => Ok("1h"),
+        "2h" => Ok("2h"),
+        "4h" => Ok("4h"),
+        "1d" => Ok("1day"),
+        "1w" => Ok("1week"),
+        "1M" => Ok("1month"),
+        _ => bail!("Twelve Data does not support timeframe {timeframe}"),
+    }
 }
 
 fn is_no_data_message(message: &str) -> bool {
@@ -294,14 +345,15 @@ fn is_no_data_message(message: &str) -> bool {
         .contains("no data is available")
 }
 
-fn parse_candle(value: &Value, storage_source: &str) -> Result<Candle> {
+fn parse_candle(value: &Value, timeframe: &str, storage_source: &str) -> Result<Candle> {
     let open_time = value
         .get("datetime")
         .and_then(Value::as_str)
         .context("Twelve Data candle is missing datetime")
         .and_then(parse_datetime)?;
-    let close_time = open_time
-        .checked_add(SOURCE_INTERVAL_MS - 1)
+    let close_time = bucket_end(open_time, timeframe)
+        .map_err(anyhow::Error::msg)?
+        .checked_sub(1)
         .context("Twelve Data candle close time overflowed")?;
     let volume = match value.get("volume") {
         None | Some(Value::Null) => Decimal::ZERO,
@@ -367,10 +419,10 @@ mod tests {
             r#"{"meta":{"symbol":"AAPL","interval":"1min"},"values":[{"datetime":"2024-01-02 14:30:00","open":"100.1","high":"102.0","low":"99.5","close":"101.4","volume":"250"}]}"#,
         )
         .unwrap();
-        let candle = parse_response(response, "rest").unwrap().remove(0);
+        let candle = parse_response(response, "1m", "rest").unwrap().remove(0);
 
         assert_eq!(candle.open_time, 1_704_205_800_000);
-        assert_eq!(candle.close_time, candle.open_time + SOURCE_INTERVAL_MS - 1);
+        assert_eq!(candle.close_time, candle.open_time + 60_000 - 1);
         assert_eq!(candle.open, dec!(100.1));
         assert_eq!(candle.high, dec!(102.0));
         assert_eq!(candle.low, dec!(99.5));
@@ -388,7 +440,7 @@ mod tests {
             r#"{"datetime":"2024-01-02T14:30:00Z","open":"1","high":"2","low":"1","close":"2"}"#,
         )
         .unwrap();
-        let candle = parse_candle(&candle, "polling").unwrap();
+        let candle = parse_candle(&candle, "1m", "polling").unwrap();
         assert_eq!(candle.volume, dec!(0.0));
         assert_eq!(candle.storage_source, "polling");
         assert_eq!(
@@ -402,7 +454,7 @@ mod tests {
         let error: Value =
             serde_json::from_str(r#"{"status":"error","message":"invalid API key"}"#).unwrap();
         assert!(
-            parse_response(error, "rest")
+            parse_response(error, "1m", "rest")
                 .unwrap_err()
                 .to_string()
                 .contains("invalid API key")
@@ -412,7 +464,7 @@ mod tests {
             r#"{"datetime":"2024-01-02 14:30:00","open":"1","high":"1","low":"2","close":"1","volume":"1"}"#,
         )
         .unwrap();
-        assert!(parse_candle(&invalid, "rest").is_err());
+        assert!(parse_candle(&invalid, "1m", "rest").is_err());
     }
 
     #[test]
@@ -422,12 +474,40 @@ mod tests {
 
         let response: Value = serde_json::from_str(http_400_body).unwrap();
 
-        assert!(parse_response(response, "polling").unwrap().is_empty());
+        assert!(
+            parse_response(response, "1m", "polling")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
-    fn polling_window_covers_delayed_provider_candles() {
+    fn queries_provider_with_the_requested_native_interval() {
+        assert_eq!(api_interval("4h").unwrap(), "4h");
+        assert_eq!(api_interval("1m").unwrap(), "1min");
+        assert!(api_interval("3m").is_err());
+    }
+
+    #[test]
+    fn polling_window_tracks_the_requested_timeframe() {
         let end_ms = 1_800_000_000_000_i64;
-        assert_eq!(end_ms - polling_start_time(end_ms), 30 * 60 * 1_000);
+        let current_bucket = bucket_start(end_ms, "4h").unwrap();
+        assert_eq!(
+            polling_start_time(end_ms, "4h").unwrap(),
+            current_bucket - 4 * 60 * 60 * 1_000
+        );
+    }
+
+    #[test]
+    fn calculates_native_four_hour_candle_close_time() {
+        let candle: Value = serde_json::from_str(
+            r#"{"datetime":"2024-01-02 12:00:00","open":"1","high":"2","low":"1","close":"2","volume":"1"}"#,
+        )
+        .unwrap();
+        let candle = parse_candle(&candle, "4h", "rest").unwrap();
+        assert_eq!(
+            candle.close_time,
+            candle.open_time + 4 * 60 * 60 * 1_000 - 1
+        );
     }
 }
