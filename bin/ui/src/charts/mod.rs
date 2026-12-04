@@ -240,7 +240,14 @@ pub fn show_window(
     can_close: bool,
 ) -> bool {
     let mut open = true;
-    let title = egui::RichText::new(chart.kind.title()).size(theme::TEXT_XL);
+    let title = egui::RichText::new(chart.kind.title()).size(theme::TEXT_MICRO);
+    let heading_font = ctx.global_style().text_styles[&egui::TextStyle::Heading].clone();
+    ctx.global_style_mut(|style| {
+        style.text_styles.insert(
+            egui::TextStyle::Heading,
+            egui::FontId::proportional(theme::TEXT_MICRO),
+        );
+    });
     let mut window = egui::Window::new(title)
         .id(egui::Id::unique((
             "chart-window",
@@ -259,11 +266,20 @@ pub fn show_window(
                 .fill(PANEL)
                 .corner_radius(egui::CornerRadius::same(5))
                 .inner_margin(egui::Margin::same(6)),
+        )
+        .title_frame(
+            egui::Frame::new()
+                .fill(PANEL)
+                .corner_radius(egui::CornerRadius::same(5))
+                .inner_margin(egui::Margin::symmetric(6, 2)),
         );
     if can_close {
         window = window.open(&mut open);
     }
     window.show(ctx, |ui| {
+        ui.style_mut()
+            .text_styles
+            .insert(egui::TextStyle::Heading, heading_font.clone());
         chart.kind.render(
             ui,
             chart.id,
@@ -275,6 +291,11 @@ pub fn show_window(
             indicators,
             logger,
         );
+    });
+    ctx.global_style_mut(|style| {
+        style
+            .text_styles
+            .insert(egui::TextStyle::Heading, heading_font);
     });
     !open
 }
