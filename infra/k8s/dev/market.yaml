@@ -33,6 +33,8 @@ spec:
               value: 0.0.0.0
             - name: MARKET_STATUS_PORT
               value: "8789"
+            - name: MARKET_REST_TIMEOUT
+              value: "60"
             - name: MARKET_TWELVEDATA_API_KEY
               valueFrom:
                 secretKeyRef:

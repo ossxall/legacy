@@ -33,7 +33,7 @@ impl Config {
             .context("MARKET_STATUS_PORT must be an integer from 1 to 65535")?;
         ensure!(port != 0, "MARKET_STATUS_PORT must be greater than zero");
 
-        let rest_timeout = seconds("MARKET_REST_TIMEOUT", "20", &local_env)?;
+        let rest_timeout = seconds("MARKET_REST_TIMEOUT", "60", &local_env)?;
         let ws_connect_timeout = seconds("MARKET_WS_CONNECT_TIMEOUT", "10", &local_env)?;
         let rest_poll_interval = seconds("MARKET_REST_POLL_INTERVAL", "60", &local_env)?;
         let log_level = env_value("MARKET_LOG_LEVEL", "info", &local_env)?

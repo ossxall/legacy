@@ -39,7 +39,7 @@ en un mensaje `{"type":"error","error":"..."}`.
 | --- | --- | --- |
 | `MARKET_STATUS_HOST` | `0.0.0.0` | Dirección HTTP |
 | `MARKET_STATUS_PORT` | `8789` | Puerto HTTP y WebSocket |
-| `MARKET_REST_TIMEOUT` | `20` | Timeout REST en segundos |
+| `MARKET_REST_TIMEOUT` | `60` | Timeout REST en segundos |
 | `MARKET_REST_POLL_INTERVAL` | `60` | Segundos entre sondeos de Twelve Data |
 | `MARKET_WS_CONNECT_TIMEOUT` | `10` | Timeout de conexión al WebSocket de Binance |
 | `MARKET_TWELVEDATA_API_KEY` | — | API key para `source=twelvedata` |

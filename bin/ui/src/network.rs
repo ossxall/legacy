@@ -31,7 +31,7 @@ use crate::{
     symbol_catalog::{SymbolCatalog, run_catalog_worker},
 };
 
-const HISTORY_TIMEOUT: Duration = Duration::from_secs(30);
+const HISTORY_TIMEOUT: Duration = Duration::from_secs(300);
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const LIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
