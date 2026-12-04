@@ -311,6 +311,36 @@ def _make_chart_image(chart: dict, plt, mdates) -> tuple[bytes, str]:
     return image.getvalue(), state
 
 
+def _detect_color_change_signal(rows: list[dict]) -> str | None:
+    """Detecta valles del histograma Squeeze rojo o verde."""
+    if len(rows) < 2:
+        return None
+
+    previous, current = rows[-2:]
+    previous_value = previous.get("val")
+    current_value = current.get("val")
+    if previous_value is None or current_value is None:
+        return None
+
+    if (
+        previous_value < 0
+        and current_value < 0
+        and previous.get("bcolor") == "red"
+        and current.get("bcolor") == "maroon"
+    ):
+        return "valle rojo"
+
+    if (
+        previous_value > 0
+        and current_value > 0
+        and previous.get("bcolor") == "lime"
+        and current.get("bcolor") == "green"
+    ):
+        return "valle verde"
+
+    return None
+
+
 async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
     """Escanea símbolos y envía sus gráficos a suscriptores del bot activo."""
     from aiogram.types import BufferedInputFile
@@ -374,6 +404,7 @@ async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
     if not subscribers:
         logger.info("Esperando /subscribe antes de consultar el primer símbolo")
     next_symbol_at = 0.0
+    sent_signals: dict[tuple[str, str, int], tuple[str, int]] = {}
     while not stop_event.is_set():
         for index, (source, symbol) in enumerate(entries, start=1):
             while not subscribers and not stop_event.is_set():
@@ -420,14 +451,30 @@ async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
                     "candles": candles,
                     "indicators": calculate_squeeze(candles),
                 }
-                image, state = _make_chart_image(chart, plt, mdates)
             except (RuntimeError, ValueError) as error:
                 logger.warning("[%d/%d] %s %s: %s", index, len(entries), source, symbol, error)
                 continue
 
-            caption = f"Binance {source.removeprefix('binance-')} · {symbol} · 4h · {state}"
+            signal = _detect_color_change_signal(chart["indicators"])
+            if signal is None:
+                continue
+
+            signal_id = (signal, int(candles[-1]["open_time"]))
+            recipients = [
+                chat_id
+                for chat_id in tuple(subscribers)
+                if sent_signals.get((source, symbol, chat_id)) != signal_id
+            ]
+            if not recipients:
+                continue
+
+            image, state = _make_chart_image(chart, plt, mdates)
+            caption = (
+                f"Binance {source.removeprefix('binance-')} · {symbol} · 4h · "
+                f"{state} · señal {signal}"
+            )
             delivered = 0
-            for chat_id in tuple(subscribers):
+            for chat_id in recipients:
                 if chat_id not in subscribers:
                     continue
                 try:
@@ -437,6 +484,7 @@ async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
                         caption=caption,
                     )
                     delivered += 1
+                    sent_signals[(source, symbol, chat_id)] = signal_id
                 except Exception:
                     logger.exception("No se pudo enviar el gráfico %s a un suscriptor", symbol)
             logger.info(

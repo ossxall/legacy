@@ -486,17 +486,26 @@ def create_dispatcher(
 
     @router.message(Command("unsubscribe"))
     async def unsubscribe_from_signals(message: Message) -> None:
+        logger.info("/unsubscribe recibido")
+        if message.chat.type != "private":
+            await message.answer("Usa /unsubscribe en un chat privado con el bot.")
+            return
         user = message.from_user
-        if user is not None:
-            was_subscribed = user.id in signal_subscribers
-            signal_subscribers.discard(user.id)
-            if not persist_signal_subscribers() and was_subscribed:
-                signal_subscribers.add(user.id)
-                await message.answer(
-                    "No se pudo guardar la baja. Inténtalo otra vez."
-                )
-                return
-        await message.answer("Suscripción a avisos y gráficos desactivada.")
+        if user is None:
+            await message.answer("No se pudo identificar tu usuario de Telegram.")
+            return
+        if user.id not in signal_subscribers:
+            await message.answer("No tienes una suscripción activa.")
+            return
+
+        signal_subscribers.remove(user.id)
+        if not persist_signal_subscribers():
+            signal_subscribers.add(user.id)
+            await message.answer("No se pudo guardar la baja. Inténtalo otra vez.")
+            return
+        await message.answer(
+            "Suscripción desactivada. Ya no recibirás avisos ni gráficos de Hunter."
+        )
 
     @router.message(
         F.text.regexp(r"^/subscribe-test(?:@[A-Za-z0-9_]+)?(?:\s|$)")

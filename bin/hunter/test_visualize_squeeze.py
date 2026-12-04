@@ -41,6 +41,56 @@ class VisualizeSqueezeTests(unittest.TestCase):
         self.assertEqual(args.interval_seconds, 60)
         self.assertEqual(args.subscriber_poll_seconds, 5)
 
+    def test_detects_red_valley_color_change(self) -> None:
+        rows = [
+            {"val": -1.0, "bcolor": "red"},
+            {"val": -2.0, "bcolor": "red"},
+            {"val": -3.0, "bcolor": "red"},
+            {"val": -2.5, "bcolor": "maroon"},
+        ]
+
+        self.assertEqual(
+            visualize_squeeze._detect_color_change_signal(rows),
+            "valle rojo",
+        )
+
+    def test_detects_green_valley_color_change(self) -> None:
+        rows = [
+            {"val": 1.0, "bcolor": "lime"},
+            {"val": 2.0, "bcolor": "lime"},
+            {"val": 3.0, "bcolor": "lime"},
+            {"val": 2.5, "bcolor": "green"},
+        ]
+
+        self.assertEqual(
+            visualize_squeeze._detect_color_change_signal(rows),
+            "valle verde",
+        )
+
+    def test_ignores_color_changes_without_a_valid_turning_pattern(self) -> None:
+        cases = (
+            [],
+            [{"val": -2.0, "bcolor": "red"}],
+            [
+                {"val": 1.5, "bcolor": "green"},
+                {"val": 2.0, "bcolor": "lime"},
+            ],
+            [
+                {"val": -2.0, "bcolor": "red"},
+                {"val": 0.5, "bcolor": "maroon"},
+            ],
+            [
+                {"val": None, "bcolor": "red"},
+                {"val": -1.5, "bcolor": "maroon"},
+            ],
+        )
+
+        for rows in cases:
+            with self.subTest(rows=rows):
+                self.assertIsNone(
+                    visualize_squeeze._detect_color_change_signal(rows)
+                )
+
     def test_parse_market_candles_validates_and_preserves_rows(self) -> None:
         candles = [
             {

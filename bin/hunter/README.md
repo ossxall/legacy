@@ -6,8 +6,11 @@
 - **test**: abre la UI interactiva de Matplotlib en el navegador. Los gráficos
   se consultan al seleccionar símbolos.
 - **normal**: recorre los símbolos de Binance Spot y Futures, calcula el Squeeze
-  y arranca el bot monitor y el escáner juntos. El escáner envía una imagen a los
-  suscriptores cada 60 s.
+  y arranca el bot monitor y el escáner juntos. Solo envía imágenes a los
+  suscriptores cuando detecta un cambio de color en un valle del histograma:
+  barras rojas que pasan a rojo oscuro, o barras verde lima que pasan a verde
+  oscuro en la última barra. Una misma señal por vela no se reenvía en cada
+  ciclo.
 
 Para cambiar de modo, edita `HUNTER_MODE` en `.env.dev` o pasa `--mode test` /
 `--mode normal` a `run.sh`.
