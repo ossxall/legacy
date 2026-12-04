@@ -1,4 +1,4 @@
-use eframe::egui::{self, Color32, Vec2b};
+use eframe::egui::{self, Color32, Stroke, Vec2b};
 use egui_plot::{
     Axis, HLine, HPlacement, Legend, Line, LineStyle, MarkerShape, Plot, PlotBounds, PlotMemory,
     PlotPoints, Points,
@@ -20,6 +20,8 @@ const REVERSAL_COLOR: Color32 = Color32::from_rgb(255, 215, 0);
 const INITIAL_VISIBLE_BARS: usize = 200;
 const ADX_FIRST_BAR: usize = (2 * PERIOD - 1) as usize;
 const WEAK_TREND_LEVEL: f64 = 20.0;
+const SLOPE_ANGLE_SCALE: f64 = 10.0;
+const SLOPE_COMPASS_SIZE: f32 = 68.0;
 const DEFAULT_CURVATURE_SAMPLES: usize = 4;
 const MIN_CURVATURE_SAMPLES: usize = 3;
 const MAX_CURVATURE_SAMPLES: usize = 100;
@@ -48,6 +50,14 @@ impl Default for AdxChartSettings {
 struct AdxCurvature {
     deviation_adx: f64,
     max_deviation_index: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AdxSlope {
+    previous: f64,
+    latest: f64,
+    delta: f64,
+    angle_degrees: f64,
 }
 
 pub fn show(
@@ -89,6 +99,7 @@ pub fn show(
 
     let curvature = calculate_adx_curvature(&data.points, settings.curvature_samples);
     show_latest_values(ui, data, settings, curvature);
+    show_latest_slope(ui, data);
     if data.points.iter().all(|point| point.adx.is_none()) {
         ui.label(
             egui::RichText::new(format!(
@@ -390,6 +401,96 @@ fn show_latest_values(
     });
 }
 
+fn show_latest_slope(ui: &mut egui::Ui, data: &AdxIndicatorData) {
+    let slope = latest_adx_slope(&data.points);
+    ui.horizontal(|ui| {
+        let (compass_rect, compass_response) = ui.allocate_exact_size(
+            egui::vec2(SLOPE_COMPASS_SIZE, SLOPE_COMPASS_SIZE),
+            egui::Sense::hover(),
+        );
+        paint_slope_compass(ui, compass_rect, slope);
+        compass_response.on_hover_text(
+            "El centro representa el penúltimo ADX. La aguja muestra la variación hasta el último; cada 10 puntos ADX por barra equivalen a 45°.",
+        );
+
+        ui.vertical(|ui| {
+            ui.label(egui::RichText::new("ADX slope").color(GRID).small());
+            if let Some(slope) = slope {
+                ui.label(
+                    egui::RichText::new(format!("{:+.1}°", slope.angle_degrees))
+                        .color(ADX_COLOR)
+                        .monospace()
+                        .small(),
+                );
+                ui.label(
+                    egui::RichText::new(format!("Δ {:+.2} ADX", slope.delta))
+                        .color(TEXT)
+                        .monospace()
+                        .small(),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{:.2} → {:.2}",
+                        slope.previous, slope.latest
+                    ))
+                    .color(GRID)
+                    .monospace()
+                    .small(),
+                );
+            } else {
+                ui.label(egui::RichText::new("Esperando 2 valores").color(GRID).small());
+                ui.label(egui::RichText::new("—").color(TEXT).small());
+            }
+        });
+    });
+}
+
+fn paint_slope_compass(ui: &egui::Ui, rect: egui::Rect, slope: Option<AdxSlope>) {
+    let painter = ui.painter().with_clip_rect(rect);
+    let center = rect.center();
+    let radius = rect.width().min(rect.height()) * 0.42;
+    painter.circle_filled(center, radius, Color32::BLACK);
+    painter.circle_stroke(center, radius, Stroke::new(1.0, GRID));
+
+    for degrees in [-90.0_f32, -45.0, 0.0, 45.0, 90.0] {
+        let angle = degrees.to_radians();
+        let outer = center + egui::vec2(angle.cos(), -angle.sin()) * (radius - 1.0);
+        let tick_length = if degrees == 0.0 { 5.0 } else { 3.0 };
+        let inner = center + egui::vec2(angle.cos(), -angle.sin()) * (radius - tick_length);
+        painter.line_segment([inner, outer], Stroke::new(1.0, GRID));
+    }
+
+    painter.line_segment(
+        [center, center + egui::vec2(radius - 7.0, 0.0)],
+        Stroke::new(1.0, GRID),
+    );
+
+    if let Some(slope) = slope {
+        let angle = (slope.angle_degrees as f32).to_radians();
+        let needle_tip = center + egui::vec2(angle.cos(), -angle.sin()) * (radius - 8.0);
+        painter.line_segment([center, needle_tip], Stroke::new(2.0, ADX_COLOR));
+        painter.circle_filled(needle_tip, 2.5, ADX_COLOR);
+    }
+    painter.circle_filled(center, 2.5, TEXT);
+}
+
+fn latest_adx_slope(points: &[AdxPoint]) -> Option<AdxSlope> {
+    let mut latest_values = points
+        .iter()
+        .rev()
+        .filter_map(|point| point.adx.filter(|value| value.is_finite()));
+    let latest = latest_values.next()?;
+    let previous = latest_values.next()?;
+    let delta = latest - previous;
+
+    Some(AdxSlope {
+        previous,
+        latest,
+        delta,
+        angle_degrees: delta.atan2(SLOPE_ANGLE_SCALE).to_degrees(),
+    })
+}
+
 fn calculate_adx_curvature(points: &[AdxPoint], sample_count: usize) -> Option<AdxCurvature> {
     if sample_count < MIN_CURVATURE_SAMPLES {
         return None;
@@ -568,7 +669,7 @@ mod tests {
 
     use super::{
         ADX_COLOR, AdxChartSettings, AdxCurvature, calculate_adx_curvature, curvature_heat_color,
-        curvature_heat_strength, split_adx_for_curvature,
+        curvature_heat_strength, latest_adx_slope, split_adx_for_curvature,
     };
 
     #[test]
@@ -685,6 +786,32 @@ mod tests {
         let points = adx_points(&[10.0, 12.0]);
         assert_eq!(calculate_adx_curvature(&points, 2), None);
         assert_eq!(calculate_adx_curvature(&points, 3), None);
+    }
+
+    #[test]
+    fn slope_compass_uses_the_last_two_adx_values_and_preserves_direction() {
+        let rising = latest_adx_slope(&adx_points(&[20.0, 30.0])).unwrap();
+        assert_eq!(rising.previous, 20.0);
+        assert_eq!(rising.latest, 30.0);
+        assert_eq!(rising.delta, 10.0);
+        assert!((rising.angle_degrees - 45.0).abs() < 1.0e-12);
+
+        let falling = latest_adx_slope(&adx_points(&[30.0, 20.0])).unwrap();
+        assert!((falling.angle_degrees + 45.0).abs() < 1.0e-12);
+
+        let flat = latest_adx_slope(&adx_points(&[20.0, 20.0])).unwrap();
+        assert_eq!(flat.angle_degrees, 0.0);
+    }
+
+    #[test]
+    fn slope_compass_skips_unavailable_adx_values() {
+        let mut points = adx_points(&[20.0, 25.0, 30.0]);
+        points[2].adx = None;
+
+        let slope = latest_adx_slope(&points).unwrap();
+
+        assert_eq!(slope.previous, 20.0);
+        assert_eq!(slope.latest, 25.0);
     }
 
     fn adx_points(values: &[f64]) -> Vec<AdxPoint> {
