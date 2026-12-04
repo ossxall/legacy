@@ -10,7 +10,7 @@ use crate::{
     app_log::AppLogger,
     charts::shared::{self, show_waiting},
     charts::{ChartIndicatorData, ChartKind, IndicatorSnapshot, WavePoint},
-    market::{ChartSnapshot, format_exact_decimal, format_numeric_price},
+    market::{BarSnapshot, ChartSnapshot, format_exact_decimal},
     theme::{self, EMA_55, EMA_200, GRID, LIME, VOLUME},
 };
 
@@ -23,6 +23,8 @@ const VOLUME_BAR: Color32 = Color32::from_gray(128);
 const RSI_OVERSOLD_COLOR: Color32 = Color32::from_rgb(147, 112, 219);
 const RSI_OVERBOUGHT_COLOR: Color32 = Color32::from_rgb(255, 215, 0);
 const VOLUME_HEIGHT_FRACTION: f32 = 0.18 * 0.92;
+const DEFAULT_PRICE_DECIMALS: usize = 2;
+const MAX_PRICE_DECIMALS: usize = 18;
 
 struct VolumeBar {
     time: f64,
@@ -154,7 +156,8 @@ pub fn show(
         return;
     }
     let live_bar = bars.last().filter(|bar| !bar.is_final);
-    let price_decimals = price_decimals_from_tick_size(price_tick_size);
+    let price_decimals = price_decimals_from_tick_size(price_tick_size)
+        .unwrap_or_else(|| inferred_price_decimals(bars));
 
     let main_indicators = (indicator_snapshot.source_generation <= snapshot.generation)
         .then(|| indicator_snapshot.charts.get(&ChartKind::Main))
@@ -177,7 +180,7 @@ pub fn show(
                 ui.label(
                     egui::RichText::new(format!(
                         "LIVE · {}",
-                        format_live_price(&bar.exact.close, price_decimals)
+                        format_price(&bar.exact.close, price_decimals)
                     ))
                     .color(price_color)
                     .small()
@@ -241,7 +244,7 @@ pub fn show(
         .filter(|price| price.is_finite() && *price > 0.0);
     let price_tag_galley = bars.last().map(|bar| {
         ui.painter().layout_no_wrap(
-            format_live_price(&bar.exact.close, price_decimals),
+            format_price(&bar.exact.close, price_decimals),
             egui::FontId::monospace(theme::TEXT_MICRO),
             Color32::BLACK,
         )
@@ -780,25 +783,7 @@ fn price_decimals_from_tick_size(tick_size: Option<&str>) -> Option<usize> {
         .ok()?
         .checked_sub(exponent)?;
     let decimals = usize::try_from(scale.max(0)).ok()?;
-    (decimals <= 18).then_some(decimals)
-}
-
-fn format_live_price(price: &str, minimum_decimals: Option<usize>) -> String {
-    let mut formatted = format_exact_decimal(price);
-    let Some(minimum_decimals) = minimum_decimals else {
-        return formatted;
-    };
-    let current_decimals = formatted
-        .split_once('.')
-        .map_or(0, |(_, fraction)| fraction.len());
-    if current_decimals >= minimum_decimals {
-        return formatted;
-    }
-    if current_decimals == 0 {
-        formatted.push('.');
-    }
-    formatted.push_str(&"0".repeat(minimum_decimals - current_decimals));
-    formatted
+    (decimals <= MAX_PRICE_DECIMALS).then_some(decimals)
 }
 
 fn rsi_candle_color(rsi: f64) -> Option<Color32> {
@@ -811,11 +796,101 @@ fn rsi_candle_color(rsi: f64) -> Option<Color32> {
     }
 }
 
-fn format_price(price: f64, decimals: Option<usize>) -> String {
-    decimals.map_or_else(
-        || format_numeric_price(price),
-        |decimals| format!("{price:.decimals$}"),
+fn inferred_price_decimals(bars: &[BarSnapshot]) -> usize {
+    let observed_decimals = bars
+        .iter()
+        .flat_map(|bar| {
+            [
+                bar.exact.open.as_str(),
+                bar.exact.high.as_str(),
+                bar.exact.low.as_str(),
+                bar.exact.close.as_str(),
+            ]
+        })
+        .filter_map(price_decimals_from_value)
+        .max()
+        .unwrap_or_default();
+
+    observed_decimals
+        .max(DEFAULT_PRICE_DECIMALS)
+        .min(MAX_PRICE_DECIMALS)
+}
+
+fn price_decimals_from_value(value: &str) -> Option<usize> {
+    let value = format_exact_decimal(value);
+    let value = value
+        .strip_prefix('-')
+        .or_else(|| value.strip_prefix('+'))
+        .unwrap_or(&value);
+    let (integer, fraction) = value.split_once('.').unwrap_or((value, ""));
+
+    if integer.is_empty()
+        || !integer.bytes().all(|byte| byte.is_ascii_digit())
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+
+    Some(fraction.trim_end_matches('0').len().min(MAX_PRICE_DECIMALS))
+}
+
+fn format_price(value: impl ToString, decimals: usize) -> String {
+    let decimals = decimals.min(MAX_PRICE_DECIMALS);
+    let expanded = format_exact_decimal(&value.to_string());
+    let (sign, value) = if let Some(value) = expanded.strip_prefix('-') {
+        ("-", value)
+    } else if let Some(value) = expanded.strip_prefix('+') {
+        ("", value)
+    } else {
+        ("", expanded.as_str())
+    };
+    let (integer, fraction) = value.split_once('.').unwrap_or((value, ""));
+
+    if integer.is_empty()
+        || !integer.bytes().all(|byte| byte.is_ascii_digit())
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return expanded;
+    }
+
+    let retained_fraction_digits = fraction.len().min(decimals);
+    let mut digits = format!(
+        "{integer}{}{}",
+        &fraction[..retained_fraction_digits],
+        "0".repeat(decimals - retained_fraction_digits)
     )
+    .into_bytes();
+
+    if fraction
+        .as_bytes()
+        .get(decimals)
+        .is_some_and(|digit| *digit >= b'5')
+    {
+        increment_decimal_digits(&mut digits);
+    }
+
+    let digits = digits.into_iter().map(char::from).collect::<String>();
+    let integer_digits = digits.len().saturating_sub(decimals);
+    if decimals == 0 {
+        format!("{sign}{digits}")
+    } else {
+        format!(
+            "{sign}{}.{}",
+            &digits[..integer_digits],
+            &digits[integer_digits..]
+        )
+    }
+}
+
+fn increment_decimal_digits(digits: &mut Vec<u8>) {
+    for digit in digits.iter_mut().rev() {
+        if *digit < b'9' {
+            *digit += 1;
+            return;
+        }
+        *digit = b'0';
+    }
+    digits.insert(0, b'1');
 }
 
 fn inverted_axis_zoom_factor(delta: f32) -> f32 {
@@ -894,33 +969,52 @@ fn reverse_axis_zoom_drag(
 mod tests {
     use egui_plot::PlotItem;
 
+    use crate::market::{BarSnapshot, Candle, ExactOhlcv};
+
     use super::{
         FlatPriceBounds, PlotItemBase, RSI_OVERBOUGHT_COLOR, RSI_OVERSOLD_COLOR, flat_price_bounds,
-        format_live_price, format_price, inverted_axis_zoom_factor, price_decimals_from_tick_size,
-        rsi_candle_color,
+        format_price, inferred_price_decimals, inverted_axis_zoom_factor,
+        price_decimals_from_tick_size, price_decimals_from_value, rsi_candle_color,
     };
 
     #[test]
-    fn price_format_keeps_every_significant_decimal_digit() {
-        assert_eq!(format_live_price("123.4500", None), "123.4500");
-        assert_eq!(format_live_price("0.0000123000", None), "0.0000123000");
-        assert_eq!(
-            format_live_price("0.000000000012345", None),
-            "0.000000000012345"
-        );
-        assert_eq!(format_live_price("123.4500", Some(2)), "123.4500");
-        assert_eq!(format_live_price("123.4", Some(2)), "123.40");
+    fn shared_price_formatter_rounds_and_pads_exact_and_numeric_values() {
+        assert_eq!(format_price("123.4500", 2), "123.45");
+        assert_eq!(format_price("123.4", 2), "123.40");
+        assert_eq!(format_price("1.235", 2), "1.24");
+        assert_eq!(format_price("-1.235", 2), "-1.24");
+        assert_eq!(format_price("9.999", 2), "10.00");
+        assert_eq!(format_price(1.234, 2), "1.23");
+        assert_eq!(format_price(1.0, 2), "1.00");
+        assert_eq!(format_price("0.0000123000", 8), "0.00001230");
     }
 
     #[test]
-    fn axis_price_format_uses_tick_decimals_and_keeps_dynamic_fallback() {
-        assert_eq!(format_price(123.456, None), "123.456");
-        assert_eq!(format_price(123.4, None), "123.4");
-        assert_eq!(format_price(12.0, None), "12");
-        assert_eq!(format_price(0.4, None), "0.4");
-        assert_eq!(format_price(0.0000123, None), "0.0000123");
-        assert_eq!(format_price(1.234, Some(2)), "1.23");
-        assert_eq!(format_price(1.0, Some(2)), "1.00");
+    fn missing_tick_size_uses_precision_observed_in_ohlc_with_two_digit_floor() {
+        let bar = BarSnapshot {
+            timestamp_ms: 0,
+            candle: Candle {
+                timestamp_ms: 0,
+                open: 123.0,
+                high: 123.45678,
+                low: 122.95,
+                close: 123.4,
+                volume: 1.0,
+            },
+            exact: ExactOhlcv {
+                open: "123.0000".to_owned(),
+                high: "123.4567800".to_owned(),
+                low: "122.95".to_owned(),
+                close: "123.4".to_owned(),
+                volume: "1".to_owned(),
+            },
+            is_final: true,
+        };
+        assert_eq!(inferred_price_decimals(&[bar]), 5);
+
+        assert_eq!(inferred_price_decimals(&[]), 2);
+        assert_eq!(price_decimals_from_value("0.0000123000"), Some(7));
+        assert_eq!(price_decimals_from_value("invalid"), None);
     }
 
     #[test]
