@@ -1,6 +1,7 @@
 use eframe::egui::{self, Color32, Stroke};
 
 pub const TEXT_MICRO: f32 = 10.0;
+#[allow(dead_code)] // Reserved for order-book text outside chart windows.
 pub const TEXT_XS: f32 = 12.0;
 pub const TEXT_SM: f32 = 13.0;
 pub const TEXT_BASE: f32 = 14.0;

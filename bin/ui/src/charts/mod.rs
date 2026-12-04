@@ -241,12 +241,11 @@ pub fn show_window(
 ) -> bool {
     let mut open = true;
     let title = egui::RichText::new(chart.kind.title()).size(theme::TEXT_MICRO);
-    let heading_font = ctx.global_style().text_styles[&egui::TextStyle::Heading].clone();
+    let text_styles = ctx.global_style().text_styles.clone();
     ctx.global_style_mut(|style| {
-        style.text_styles.insert(
-            egui::TextStyle::Heading,
-            egui::FontId::proportional(theme::TEXT_MICRO),
-        );
+        for font in style.text_styles.values_mut() {
+            font.size = theme::TEXT_MICRO;
+        }
     });
     let mut window = egui::Window::new(title)
         .id(egui::Id::unique((
@@ -277,9 +276,6 @@ pub fn show_window(
         window = window.open(&mut open);
     }
     window.show(ctx, |ui| {
-        ui.style_mut()
-            .text_styles
-            .insert(egui::TextStyle::Heading, heading_font.clone());
         chart.kind.render(
             ui,
             chart.id,
@@ -292,11 +288,7 @@ pub fn show_window(
             logger,
         );
     });
-    ctx.global_style_mut(|style| {
-        style
-            .text_styles
-            .insert(egui::TextStyle::Heading, heading_font);
-    });
+    ctx.global_style_mut(|style| style.text_styles = text_styles);
     !open
 }
 

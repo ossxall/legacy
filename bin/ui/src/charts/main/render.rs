@@ -242,7 +242,7 @@ pub fn show(
     let price_tag_galley = bars.last().map(|bar| {
         ui.painter().layout_no_wrap(
             format_live_price(&bar.exact.close, price_decimals),
-            egui::FontId::monospace(theme::TEXT_XS),
+            egui::FontId::monospace(theme::TEXT_MICRO),
             Color32::BLACK,
         )
     });
@@ -608,7 +608,7 @@ pub fn show(
             let price_y = transform.position_from_point_y(price);
             let galley = ui.painter().layout_no_wrap(
                 format_price(price, price_decimals),
-                egui::FontId::monospace(theme::TEXT_XS),
+                egui::FontId::monospace(theme::TEXT_MICRO),
                 Color32::BLACK,
             );
             let tag_height = galley.size().y + 6.0;

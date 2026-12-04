@@ -57,7 +57,7 @@ pub(super) fn time_axis_hints() -> egui_plot::AxisHints<'static> {
 pub(super) fn value_axis_hints(placement: egui_plot::HPlacement) -> egui_plot::AxisHints<'static> {
     egui_plot::AxisHints::new_y()
         .placement(placement)
-        .tick_label_font(egui::FontId::proportional(theme::TEXT_SM))
+        .tick_label_font(egui::FontId::proportional(theme::TEXT_MICRO))
 }
 
 pub(super) fn formatted_value_axis_hints<'a>(
@@ -67,7 +67,7 @@ pub(super) fn formatted_value_axis_hints<'a>(
     egui_plot::AxisHints::new_y()
         .formatter(formatter)
         .placement(placement)
-        .tick_label_font(egui::FontId::proportional(theme::TEXT_SM))
+        .tick_label_font(egui::FontId::proportional(theme::TEXT_MICRO))
 }
 
 /// Draw the timestamp under the crosshair in the plot's horizontal time axis.
