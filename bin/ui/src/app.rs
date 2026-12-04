@@ -1638,12 +1638,8 @@ fn adjacent_tab_index(active_tab: usize, tab_count: usize, key: egui::Key) -> Op
     }
 
     match key {
-        egui::Key::ArrowUp => Some((active_tab + 1) % tab_count),
-        egui::Key::ArrowDown => Some(if active_tab == 0 {
-            tab_count - 1
-        } else {
-            active_tab - 1
-        }),
+        egui::Key::ArrowUp => (active_tab + 1 < tab_count).then_some(active_tab + 1),
+        egui::Key::ArrowDown => active_tab.checked_sub(1),
         _ => None,
     }
 }
@@ -1865,11 +1861,11 @@ mod tests {
     }
 
     #[test]
-    fn arrow_keys_select_adjacent_tabs_and_wrap_around() {
+    fn arrow_keys_select_adjacent_tabs_without_wrapping_at_the_ends() {
         assert_eq!(adjacent_tab_index(1, 3, egui::Key::ArrowUp), Some(2));
-        assert_eq!(adjacent_tab_index(2, 3, egui::Key::ArrowUp), Some(0));
+        assert_eq!(adjacent_tab_index(2, 3, egui::Key::ArrowUp), None);
         assert_eq!(adjacent_tab_index(1, 3, egui::Key::ArrowDown), Some(0));
-        assert_eq!(adjacent_tab_index(0, 3, egui::Key::ArrowDown), Some(2));
+        assert_eq!(adjacent_tab_index(0, 3, egui::Key::ArrowDown), None);
         assert_eq!(adjacent_tab_index(0, 1, egui::Key::ArrowDown), None);
         assert_eq!(adjacent_tab_index(3, 3, egui::Key::ArrowUp), None);
         assert_eq!(adjacent_tab_index(1, 3, egui::Key::ArrowLeft), None);
