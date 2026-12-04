@@ -52,7 +52,11 @@ class VisualizeSqueezeTests(unittest.TestCase):
         dates = ModuleType("matplotlib.dates")
         matplotlib.pyplot = pyplot
         matplotlib.dates = dates
-        catalogs = {"binance-futures": [], "binance-spot": []}
+        catalogs = {
+            "binance-futures": [],
+            "binance-spot": [],
+            "twelvedata": ["EUR/USD", "AAPL"],
+        }
 
         with (
             patch.dict(
@@ -68,6 +72,11 @@ class VisualizeSqueezeTests(unittest.TestCase):
                 visualize_squeeze.fetch_symbols,
                 "fetch_symbols",
                 return_value=catalogs,
+            ),
+            patch.object(
+                visualize_squeeze.fetch_symbols,
+                "load_twelvedata_pairs",
+                return_value=["EUR/USD"],
             ),
             patch.object(visualize_squeeze, "_plot_symbol_catalog") as plot_ui,
         ):
@@ -86,7 +95,11 @@ class VisualizeSqueezeTests(unittest.TestCase):
 
         self.assertEqual(result, 0)
         plot_ui.assert_called_once_with(
-            catalogs,
+            {
+                "binance-futures": [],
+                "binance-spot": [],
+                "twelvedata": ["EUR/USD"],
+            },
             "http://market.test",
             75,
             17.0,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Consulta velas de Binance y permite recorrer gráficos del Squeeze Momentum."""
+"""Consulta velas de mercado y permite recorrer gráficos del Squeeze Momentum."""
 
 from __future__ import annotations
 
@@ -33,6 +33,15 @@ DEFAULT_SYMBOL_INTERVAL_SECONDS = 60
 DEFAULT_SUBSCRIBER_POLL_SECONDS = 5
 MARKET_KLINES_PATH = "/live/market/klines"
 logger = logging.getLogger("hunter.squeeze")
+
+
+def source_display_name(source: str) -> str:
+    """Devuelve el nombre legible de la fuente para títulos y avisos."""
+    return {
+        "binance-futures": "Binance Futures",
+        "binance-spot": "Binance Spot",
+        "twelvedata": "Twelve Data",
+    }.get(source, source)
 
 
 def load_env_file(path: Path) -> None:
@@ -549,6 +558,14 @@ async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
             str(DEFAULT_SUBSCRIBER_POLL_SECONDS),
         )
     )
+    try:
+        twelvedata_pairs = fetch_symbols.load_twelvedata_pairs()
+    except RuntimeError as error:
+        logger.error(
+            "Twelve Data deshabilitado: no se pudo cargar bin/hunter/forex.txt: %s",
+            error,
+        )
+        twelvedata_pairs = []
 
     database_path = Path(
         os.getenv(
@@ -559,6 +576,7 @@ async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
     try:
         progress = ScannerProgress(database_path)
         entries, current_index = await asyncio.to_thread(progress.load)
+        entries = fetch_symbols.filter_twelvedata_entries(entries, twelvedata_pairs)
     except (OSError, sqlite3.Error, RuntimeError) as error:
         logger.exception("No se pudo abrir la persistencia SQLite de Hunter: %s", error)
         return
@@ -595,26 +613,46 @@ async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
         return
 
     if catalogs is not None:
+        catalogs = fetch_symbols.filter_twelvedata_catalog(
+            catalogs,
+            twelvedata_pairs,
+        )
         fetched_entries = [
             (source, symbol)
             for source, symbols in catalogs.items()
             for symbol in symbols
         ]
         if fetched_entries:
-            try:
-                fetched_entries = await asyncio.to_thread(
-                    coingecko.rank_entries,
-                    fetched_entries,
-                )
-            except (RuntimeError, ValueError) as error:
-                logger.warning(
-                    "No se pudo ordenar el catálogo con CoinGecko; "
-                    "se conservará el orden recibido de /symbols: %s",
-                    error,
-                )
+            binance_entries = [
+                entry
+                for entry in fetched_entries
+                if entry[0] in fetch_symbols.SYMBOL_SOURCES
+            ]
+            other_entries = [
+                entry
+                for entry in fetched_entries
+                if entry[0] not in fetch_symbols.SYMBOL_SOURCES
+            ]
+            if binance_entries:
+                try:
+                    ranked_binance_entries = await asyncio.to_thread(
+                        coingecko.rank_entries,
+                        binance_entries,
+                    )
+                    fetched_entries = [*ranked_binance_entries, *other_entries]
+                except (RuntimeError, ValueError) as error:
+                    logger.warning(
+                        "No se pudo ordenar el catálogo Binance con CoinGecko; "
+                        "se conservará el orden recibido de /symbols: %s",
+                        error,
+                    )
             if fetched_entries:
                 entries = fetched_entries
-                logger.info("Catálogo recibido: %d símbolos", len(entries))
+                logger.info(
+                    "Catálogo recibido: %d símbolos (Twelve Data permitido: %d)",
+                    len(entries),
+                    len(catalogs.get(fetch_symbols.TWELVEDATA_SOURCE, [])),
+                )
         if not fetched_entries and not entries:
             logger.error("/symbols no devolvió símbolos para escanear")
             return
@@ -726,7 +764,7 @@ async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
 
             image, state = _make_chart_image(chart, plt, mdates)
             caption = (
-                f"Binance {source.removeprefix('binance-')} · {symbol} · 4h · "
+                f"{source_display_name(source)} · {symbol} · 4h · "
                 f"{state} · señal {signal}"
             )
             delivered = 0
@@ -793,11 +831,11 @@ def _plot_symbol_catalog(
     def visible_indices() -> list[int]:
         if current["filter"] == "all":
             return list(range(len(symbols)))
-        source = (
-            "binance-futures"
-            if current["filter"] == "futures"
-            else "binance-spot"
-        )
+        source = {
+            "futures": "binance-futures",
+            "spot": "binance-spot",
+            "twelvedata": fetch_symbols.TWELVEDATA_SOURCE,
+        }[current["filter"]]
         return [
             index
             for index, entry in enumerate(symbols)
@@ -824,7 +862,6 @@ def _plot_symbol_catalog(
 
     def draw_chart(chart: dict, position: int, total: int) -> None:
         state = _draw_squeeze_axes(price_axis, squeeze_axis, chart, mdates)
-        market_name = "Futures" if chart["source"] == "binance-futures" else "Spot"
         detection = _color_change_detection(chart["indicators"])
         active_range = (
             (detection[1], detection[2])
@@ -837,7 +874,7 @@ def _plot_symbol_catalog(
             else " · tramo activo: no disponible"
         )
         figure.suptitle(
-            f"Binance {market_name} · {chart['symbol']} · {DEFAULT_TIMEFRAME} "
+            f"{source_display_name(chart['source'])} · {chart['symbol']} · {DEFAULT_TIMEFRAME} "
             f"· {position}/{total} · {state}{range_label}"
             + (f" · {current['message']}" if current["message"] else "")
         )
@@ -863,9 +900,9 @@ def _plot_symbol_catalog(
         chart = None if force_reload else cache.get(key)
 
         if chart is None:
-            source_name = "Futures" if entry["source"] == "binance-futures" else "Spot"
+            source_name = source_display_name(entry["source"])
             show_message(
-                f"Binance {source_name} · {entry['symbol']} · {DEFAULT_TIMEFRAME}",
+                f"{source_name} · {entry['symbol']} · {DEFAULT_TIMEFRAME}",
                 f"Solicitando velas para {entry['symbol']}…",
             )
             try:
@@ -966,14 +1003,20 @@ def _plot_symbol_catalog(
             color="#333333",
             hovercolor="#555555",
         ),
+        "twelvedata": Button(
+            figure.add_axes([0.66, 0.08, 0.11, 0.055]),
+            "Twelve Data",
+            color="#333333",
+            hovercolor="#555555",
+        ),
     }
     search_box = TextBox(
-        figure.add_axes([0.68, 0.08, 0.18, 0.055]),
+        figure.add_axes([0.78, 0.08, 0.12, 0.055]),
         "Símbolo ",
         initial="",
     )
     search_button = Button(
-        figure.add_axes([0.87, 0.08, 0.1, 0.055]),
+        figure.add_axes([0.91, 0.08, 0.08, 0.055]),
         "Buscar",
         color="#333333",
         hovercolor="#555555",
@@ -1013,8 +1056,8 @@ def _plot_symbol_catalog(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Consulta los símbolos Spot/Futures y visualiza el indicador Squeeze "
-            "con velas de 4h."
+            "Consulta símbolos Binance y Twelve Data y visualiza el indicador "
+            "Squeeze con velas de 4h."
         )
     )
     parser.add_argument(
@@ -1146,10 +1189,23 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("no se pudo obtener /symbols: %s", error)
         return 1
 
+    try:
+        twelvedata_pairs = fetch_symbols.load_twelvedata_pairs()
+    except RuntimeError as error:
+        logger.error(
+            "Twelve Data deshabilitado: no se pudo cargar bin/hunter/forex.txt: %s",
+            error,
+        )
+        twelvedata_pairs = []
+    catalogs = fetch_symbols.filter_twelvedata_catalog(
+        catalogs,
+        twelvedata_pairs,
+    )
     logger.info(
-        "Catálogos recibidos: %d Futures y %d Spot",
+        "Catálogos recibidos: %d Futures, %d Spot y %d Twelve Data permitidos",
         len(catalogs["binance-futures"]),
         len(catalogs["binance-spot"]),
+        len(catalogs.get(fetch_symbols.TWELVEDATA_SOURCE, [])),
     )
     plt.style.use("dark_background")
     logger.info(

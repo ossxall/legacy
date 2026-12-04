@@ -5,9 +5,10 @@
 
 - **test**: abre la UI interactiva de Matplotlib en el navegador. Los gráficos
   se consultan al seleccionar símbolos.
-- **normal**: recorre los símbolos de Binance Spot y Futures, calcula el Squeeze
-  y arranca el bot monitor y el escáner juntos. Solo envía imágenes a los
-  suscriptores cuando detecta una de estas señales:
+- **normal**: recorre los símbolos de Binance Spot/Futures y los de Twelve Data
+  incluidos en `bin/hunter/forex.txt`, calcula el Squeeze y arranca juntos el
+  bot monitor y el escáner. Solo envía imágenes a los suscriptores cuando detecta
+  una de estas señales:
 
   1. **Valle rojo**: una o más barras negativas consecutivas son rojas (`red`) y
      la barra actual cruza a positivo, en verde (`lime` o `green`). Si el tramo
@@ -27,12 +28,17 @@ El modo normal requiere `HUNTER_TELEGRAM_BOT_TOKEN` (también se acepta
 activa de `/subscribe`; si aún no hay suscriptores, el escáner espera. No se
 necesita configurar un `chat_id`.
 Para cambiar el intervalo, usa `HUNTER_SYMBOL_INTERVAL_SECONDS` en `.env.dev`.
-En modo normal, Hunter guarda en SQLite el catálogo recibido de `/symbols` y el
-índice del símbolo que está consultando. Al reiniciar, reanuda desde ese índice;
-si el catálogo recibido cambió, empieza desde el primero. La ruta por defecto es
+En ambos modos, Hunter toma los catálogos de `/symbols`, pero solo consulta velas
+en `/live/market/klines` para Twelve Data si el par aparece en
+`bin/hunter/forex.txt` (un par por línea). El filtro se aplica antes de consultar
+el mercado y también a catálogos antiguos guardados en SQLite. En modo normal,
+Hunter guarda en SQLite el catálogo filtrado y el índice del símbolo que está
+consultando. Al reiniciar, reanuda desde ese índice; si el catálogo recibido
+cambió, empieza desde el primero. La ruta por defecto es
 `bin/hunter/data/hunter.db` y se puede cambiar con `HUNTER_DB_PATH`.
-Antes de guardarlo, ordena los símbolos que aparecen entre los 100 primeros de
-CoinGecko por capitalización; conserva el resto detrás, en el orden recibido.
+Antes de guardarlos, ordena los símbolos Binance que aparecen entre los 100
+primeros de CoinGecko por capitalización; conserva el resto detrás, en el orden
+recibido.
 Envía `/subscribe` al bot para activar los envíos; no hace falta autenticarse.
 Usa una sola instancia de polling por token. También puedes iniciar únicamente
 el bot con `bin/hunter/monitor/run.sh`. `/unsubscribe` deja de recibir avisos y
