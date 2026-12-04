@@ -315,12 +315,8 @@ def _make_chart_image(chart: dict, plt, mdates) -> tuple[bytes, str]:
     return image.getvalue(), state
 
 
-def _detect_color_change_signal(rows: list[dict]) -> str | None:
-    """Detecta valles del histograma Squeeze rojo o verde."""
-    if len(rows) < 2:
-        return None
-
-    previous, current = rows[-2:]
+def _color_change_signal(previous: dict, current: dict) -> str | None:
+    """Devuelve la señal de una transición entre dos barras consecutivas."""
     previous_value = previous.get("val")
     current_value = current.get("val")
     if previous_value is None or current_value is None:
@@ -343,6 +339,25 @@ def _detect_color_change_signal(rows: list[dict]) -> str | None:
         return "valle verde"
 
     return None
+
+
+def _detect_color_change_signal(rows: list[dict]) -> str | None:
+    """Detecta una señal nueva en la última barra, ausente de las barras previas."""
+    if len(rows) < 2:
+        return None
+
+    signal = _color_change_signal(rows[-2], rows[-1])
+    if signal is None:
+        return None
+
+    # La última transición solo cuenta como nueva si esta misma señal no aparece
+    # antes en el historial recibido para el símbolo.
+    previous_rows = rows[:-1]
+    for previous, current in zip(previous_rows, previous_rows[1:]):
+        if _color_change_signal(previous, current) == signal:
+            return None
+
+    return signal
 
 
 def _make_example_chart() -> dict:
