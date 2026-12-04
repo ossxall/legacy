@@ -98,6 +98,7 @@ impl SymbolFilterCache {
 const CHARTS_PER_PAGE: usize = 4;
 const CHARTS_ON_FIRST_PAGE: usize = 2;
 const MAIN_TO_SQUEEZE_HEIGHT_RATIO: f32 = 2.0;
+const CHART_AREA_RESIZE_THRESHOLD: f32 = 1.0;
 const MAX_CHART_PAGES: usize = 3;
 const MAX_CHARTS: usize = 8;
 const TWELVEDATA_SOURCE: (&str, &str) = ("Twelve Data", "twelvedata");
@@ -214,6 +215,7 @@ pub struct ChartApp {
     logs_open: bool,
     info_bar_visible: bool,
     chart_layout_revision: u64,
+    chart_area_size: Option<egui::Vec2>,
     stop_loss_open: bool,
     stop_loss_percent: u32,
     stop_loss_copied_price: Option<String>,
@@ -258,6 +260,7 @@ impl ChartApp {
             logs_open: false,
             info_bar_visible: false,
             chart_layout_revision: 0,
+            chart_area_size: None,
             stop_loss_open: false,
             stop_loss_percent: 1,
             stop_loss_copied_price: None,
@@ -1452,6 +1455,7 @@ impl eframe::App for ChartApp {
         self.sync_symbol_catalog();
         let mut action = self.chart_page_keyboard_action(ui.ctx());
         let mut chart_area = None;
+        let layout_revision_before_panel = self.chart_layout_revision;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(14.0))
             .show(ui, |ui| {
@@ -1479,6 +1483,18 @@ impl eframe::App for ChartApp {
                     });
                 }
             });
+
+        if let Some(chart_area) = chart_area {
+            let size = chart_area.size();
+            if self
+                .chart_area_size
+                .is_some_and(|previous_size| chart_area_size_changed(previous_size, size))
+                && self.chart_layout_revision == layout_revision_before_panel
+            {
+                self.chart_layout_revision = self.chart_layout_revision.wrapping_add(1);
+            }
+            self.chart_area_size = Some(size);
+        }
 
         if let (Some(tab), Some(chart_area)) = (self.tabs.get(self.active_tab), chart_area) {
             let chart_count = tab.charts.len();
@@ -1728,6 +1744,11 @@ fn chart_page_window_geometry(
     }
 }
 
+fn chart_area_size_changed(previous: egui::Vec2, current: egui::Vec2) -> bool {
+    (previous.x - current.x).abs() >= CHART_AREA_RESIZE_THRESHOLD
+        || (previous.y - current.y).abs() >= CHART_AREA_RESIZE_THRESHOLD
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1737,17 +1758,16 @@ mod tests {
     use super::{
         ChartLayout, MAX_CHART_PAGES, MAX_CHARTS, SymbolFilterCache, add_chart_to_layout,
         bar_close_countdown_seconds, bar_close_timestamp_ms, calculate_stop_loss_prices,
-        can_close_chart,
-        catalog_status_message, chart_page_count, chart_page_for_chart_index, chart_page_range,
-        chart_page_window_geometry, chart_window_geometry, choices_for_source,
-        contains_ascii_case_insensitive, feed_key_from_catalog, format_countdown,
-        format_market_price, price_tick_size_from_catalog, remove_chart_from_layout, source_label,
-        source_options,
+        can_close_chart, catalog_status_message, chart_area_size_changed, chart_page_count,
+        chart_page_for_chart_index, chart_page_range, chart_page_window_geometry,
+        chart_window_geometry, choices_for_source, contains_ascii_case_insensitive,
+        feed_key_from_catalog, format_countdown, format_market_price, price_tick_size_from_catalog,
+        remove_chart_from_layout, source_label, source_options,
     };
     use crate::symbol_catalog::{
         CatalogLoadStatus, CatalogStatus, SourceCatalog, SymbolCatalog, SymbolMetadata,
     };
-    use eframe::egui::{Rect, pos2};
+    use eframe::egui::{self, Rect, pos2};
 
     fn layout(ids: &[u64]) -> ChartLayout {
         ids.iter()
@@ -2041,6 +2061,24 @@ mod tests {
         assert_eq!(squeeze.width(), area.width());
         assert_eq!(squeeze.max, area.max);
         assert!((main.height() - squeeze.height() * 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn chart_area_resizes_only_for_meaningful_dimension_changes() {
+        let initial_size = egui::vec2(1_000.0, 700.0);
+
+        assert!(!chart_area_size_changed(
+            initial_size,
+            egui::vec2(1_000.5, 700.5)
+        ));
+        assert!(chart_area_size_changed(
+            initial_size,
+            egui::vec2(1_020.0, 700.0)
+        ));
+        assert!(chart_area_size_changed(
+            initial_size,
+            egui::vec2(1_000.0, 680.0)
+        ));
     }
 
     #[test]
