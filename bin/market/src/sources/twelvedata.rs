@@ -5,7 +5,7 @@ use crate::{
     sources::CandleSource,
 };
 use anyhow::{Context, Result, anyhow, bail};
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use futures_util::{
     future::BoxFuture,
     stream::{self, BoxStream},
@@ -403,6 +403,12 @@ fn parse_datetime(value: &str) -> Result<i64> {
     if let Ok(datetime) = DateTime::parse_from_rfc3339(value) {
         return Ok(datetime.timestamp_millis());
     }
+    if let Ok(date) = NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        let datetime = date
+            .and_hms_opt(0, 0, 0)
+            .context("invalid Twelve Data date")?;
+        return Ok(datetime.and_utc().timestamp_millis());
+    }
     NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f")
         .map(|datetime| datetime.and_utc().timestamp_millis())
         .with_context(|| format!("invalid Twelve Data datetime {value:?}"))
@@ -508,6 +514,21 @@ mod tests {
         assert_eq!(
             candle.close_time,
             candle.open_time + 4 * 60 * 60 * 1_000 - 1
+        );
+    }
+
+    #[test]
+    fn parses_date_only_daily_candle_datetimes() {
+        let candle: Value = serde_json::from_str(
+            r#"{"datetime":"2024-03-11","open":"1","high":"2","low":"1","close":"2","volume":"1"}"#,
+        )
+        .unwrap();
+        let candle = parse_candle(&candle, "1d", "rest").unwrap();
+
+        assert_eq!(candle.open_time, parse_datetime("2024-03-11").unwrap());
+        assert_eq!(
+            candle.close_time,
+            candle.open_time + 24 * 60 * 60 * 1_000 - 1
         );
     }
 }
