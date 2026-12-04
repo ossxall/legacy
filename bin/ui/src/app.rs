@@ -332,7 +332,7 @@ impl ChartApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let add_menu_text = RichText::new("+")
-                        .size(theme::TEXT_LG)
+                        .size(theme::TEXT_BASE)
                         .strong()
                         .color(LIME);
                     ui.menu_button(add_menu_text, |ui| {
@@ -432,7 +432,7 @@ impl ChartApp {
                     if ui
                         .selectable_label(
                             self.info_bar_visible,
-                            RichText::new("Info").size(theme::TEXT_LG),
+                            RichText::new("Info").size(theme::TEXT_BASE),
                         )
                         .on_hover_text("Show or hide the information bar")
                         .clicked()
@@ -440,7 +440,7 @@ impl ChartApp {
                         toggle_info_bar = true;
                     }
                     if ui
-                        .button(RichText::new("Logs").size(theme::TEXT_LG))
+                        .button(RichText::new("Logs").size(theme::TEXT_BASE))
                         .on_hover_text("Status and logs")
                         .clicked()
                     {
@@ -467,7 +467,7 @@ impl ChartApp {
                                                 "{} · {}  {}",
                                                 tab.key.source, display_symbol, tab.key.timeframe
                                             ))
-                                            .size(theme::TEXT_LG)
+                                            .size(theme::TEXT_BASE)
                                             .strong(),
                                         )
                                         .clicked()
@@ -476,7 +476,7 @@ impl ChartApp {
                                     }
 
                                     if ui
-                                        .button(RichText::new("×").size(theme::TEXT_LG))
+                                        .button(RichText::new("×").size(theme::TEXT_BASE))
                                         .on_hover_text("Close tab")
                                         .clicked()
                                     {
@@ -1358,7 +1358,7 @@ impl ChartApp {
             if ui
                 .add_enabled(
                     tab.active_chart_page > 0,
-                    egui::Button::new(RichText::new("‹").size(theme::TEXT_LG)),
+                    egui::Button::new(RichText::new("‹").size(theme::TEXT_BASE)),
                 )
                 .on_hover_text("Previous page")
                 .clicked()
@@ -1379,7 +1379,7 @@ impl ChartApp {
             if ui
                 .add_enabled(
                     tab.active_chart_page + 1 < page_count,
-                    egui::Button::new(RichText::new("›").size(theme::TEXT_LG)),
+                    egui::Button::new(RichText::new("›").size(theme::TEXT_BASE)),
                 )
                 .on_hover_text("Next page")
                 .clicked()

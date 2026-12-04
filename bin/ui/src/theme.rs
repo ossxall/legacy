@@ -4,6 +4,7 @@ pub const TEXT_MICRO: f32 = 10.0;
 pub const TEXT_XS: f32 = 12.0;
 pub const TEXT_SM: f32 = 13.0;
 pub const TEXT_BASE: f32 = 14.0;
+#[allow(dead_code)] // Reserved for navigation labels larger than the current button scale.
 pub const TEXT_LG: f32 = 16.0;
 pub const TEXT_XL: f32 = 21.0;
 pub const TEXT_2XL: f32 = 24.0;
