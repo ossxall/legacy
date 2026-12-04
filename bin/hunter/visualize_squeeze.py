@@ -19,6 +19,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+import coingecko
 import fetch_symbols
 from indicators.squeeze import calculate_squeeze
 from scanner_progress import ScannerProgress
@@ -268,7 +269,12 @@ def _draw_squeeze_axes(price_axis, squeeze_axis, chart: dict, mdates) -> str:
     )
     squeeze_axis.axhline(0, color="#778899", linewidth=0.7)
 
-    active_range = _active_valley_range(rows)
+    detection = _color_change_detection(rows)
+    active_range = (
+        (detection[1], detection[2])
+        if detection is not None
+        else _active_valley_range(rows)
+    )
     if active_range is not None:
         start_index, end_index = active_range
         start_time = timestamps[start_index]
@@ -413,6 +419,28 @@ def _active_valley_range(rows: list[dict]) -> tuple[int, int] | None:
 
 def _color_change_detection(rows: list[dict]) -> tuple[str, int, int] | None:
     """Devuelve señal e índices que delimitan el valle activo detectado."""
+    if not rows:
+        return None
+
+    current_index = len(rows) - 1
+    current = rows[current_index]
+    current_value = current.get("val")
+
+    # Un valle rojo se confirma cuando, tras un tramo negativo compuesto
+    # únicamente por barras rojas, la barra actual cruza a terreno positivo.
+    if current_value is not None and current_value > 0 and current.get("bcolor") in (
+        "lime",
+        "green",
+    ):
+        previous_range = _active_valley_range(rows[:-1])
+        if previous_range is not None and previous_range[1] == current_index - 1:
+            valley_start, valley_end = previous_range
+            forming_bars = rows[valley_start : valley_end + 1]
+            if forming_bars and all(row.get("bcolor") == "red" for row in forming_bars):
+                return "valle rojo", valley_start, current_index
+
+    # Se conserva el patrón del valle verde: barras lima seguidas por la barra
+    # verde actual, dentro del tramo positivo más reciente.
     active_range = _active_valley_range(rows)
     if active_range is None:
         return None
@@ -421,19 +449,12 @@ def _color_change_detection(rows: list[dict]) -> tuple[str, int, int] | None:
     if valley_start == valley_end:
         return None
 
-    current = rows[valley_end]
-    current_value = current.get("val")
+    current_value = rows[valley_end].get("val")
     forming_bars = rows[valley_start:valley_end]
-
-    # El signo delimita el valle activo; los colores de segmentos anteriores
-    # no se usan para confirmar el patrón.
-    if current_value < 0 and current.get("bcolor") == "maroon":
-        if forming_bars and all(row.get("bcolor") == "red" for row in forming_bars):
-            return "valle rojo", valley_start, valley_end
-
-    if current_value > 0 and current.get("bcolor") == "green":
-        if forming_bars and all(row.get("bcolor") == "lime" for row in forming_bars):
-            return "valle verde", valley_start, valley_end
+    if current_value is not None and current_value > 0:
+        if rows[valley_end].get("bcolor") == "green" and forming_bars:
+            if all(row.get("bcolor") == "lime" for row in forming_bars):
+                return "valle verde", valley_start, valley_end
 
     return None
 
@@ -460,7 +481,7 @@ def _make_example_chart() -> dict:
     for index in range(candle_count):
         close = 200.0 - 0.1 * index - 0.01 * index**2
         if index == candle_count - 1:
-            close += 3.0
+            close += 100.0
         open_price = previous_close if previous_close is not None else close + 0.2
         candles.append(
             {
@@ -580,13 +601,27 @@ async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
             for symbol in symbols
         ]
         if fetched_entries:
-            entries = fetched_entries
-        elif not entries:
+            try:
+                fetched_entries = await asyncio.to_thread(
+                    coingecko.rank_entries,
+                    fetched_entries,
+                )
+            except (RuntimeError, ValueError) as error:
+                logger.warning(
+                    "No se pudo ordenar el catálogo con CoinGecko; "
+                    "se conservará el orden recibido de /symbols: %s",
+                    error,
+                )
+            if fetched_entries:
+                entries = fetched_entries
+                logger.info("Catálogo recibido: %d símbolos", len(entries))
+        if not fetched_entries and not entries:
             logger.error("/symbols no devolvió símbolos para escanear")
             return
-        else:
+        if not fetched_entries and entries:
             logger.warning(
-                "/symbols no devolvió símbolos; se usará el catálogo guardado en SQLite"
+                "No se pudo usar el catálogo recibido; se usará el catálogo "
+                "guardado en SQLite"
             )
     if not entries:
         logger.error("/symbols no devolvió símbolos para escanear")
@@ -790,7 +825,12 @@ def _plot_symbol_catalog(
     def draw_chart(chart: dict, position: int, total: int) -> None:
         state = _draw_squeeze_axes(price_axis, squeeze_axis, chart, mdates)
         market_name = "Futures" if chart["source"] == "binance-futures" else "Spot"
-        active_range = _active_valley_range(chart["indicators"])
+        detection = _color_change_detection(chart["indicators"])
+        active_range = (
+            (detection[1], detection[2])
+            if detection is not None
+            else _active_valley_range(chart["indicators"])
+        )
         range_label = (
             f" · tramo activo: velas {active_range[0] + 1}–{active_range[1] + 1}"
             if active_range is not None

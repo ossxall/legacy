@@ -99,7 +99,7 @@ class VisualizeSqueezeTests(unittest.TestCase):
             {"val": -1.0, "bcolor": "red"},
             {"val": -2.0, "bcolor": "red"},
             {"val": -3.0, "bcolor": "red"},
-            {"val": -2.5, "bcolor": "maroon"},
+            {"val": 0.5, "bcolor": "green"},
         ]
 
         self.assertEqual(
@@ -124,7 +124,7 @@ class VisualizeSqueezeTests(unittest.TestCase):
             {"val": -1.0, "bcolor": "red"},
             {"val": -0.5, "bcolor": "maroon"},
             {"val": -1.0, "bcolor": "red"},
-            {"val": -0.5, "bcolor": "maroon"},
+            {"val": 0.5, "bcolor": "lime"},
         ]
 
         self.assertIsNone(visualize_squeeze._detect_color_change_signal(rows))
@@ -146,11 +146,10 @@ class VisualizeSqueezeTests(unittest.TestCase):
         rows = [
             {"val": -1.0, "bcolor": "red"},
             {"val": -2.0, "bcolor": "red"},
-            {"val": -1.5, "bcolor": "maroon"},
             {"val": 0.5, "bcolor": "lime"},
             {"val": -1.0, "bcolor": "red"},
             {"val": -2.0, "bcolor": "red"},
-            {"val": -1.5, "bcolor": "maroon"},
+            {"val": 0.5, "bcolor": "green"},
         ]
 
         self.assertEqual(
@@ -164,7 +163,7 @@ class VisualizeSqueezeTests(unittest.TestCase):
             {"val": 0.5, "bcolor": "green"},
             {"val": -1.0, "bcolor": "red"},
             {"val": -2.0, "bcolor": "red"},
-            {"val": -1.5, "bcolor": "maroon"},
+            {"val": 0.5, "bcolor": "lime"},
         ]
 
         self.assertEqual(
@@ -178,7 +177,7 @@ class VisualizeSqueezeTests(unittest.TestCase):
             {"val": 0.5, "bcolor": "green"},
             {"val": -1.0, "bcolor": "red"},
             {"val": -2.0, "bcolor": "red"},
-            {"val": -1.5, "bcolor": "maroon"},
+            {"val": 0.5, "bcolor": "green"},
         ]
 
         self.assertEqual(
@@ -215,10 +214,7 @@ class VisualizeSqueezeTests(unittest.TestCase):
                 for row in chart["indicators"][detection[1] : detection[2]]
             )
         )
-        self.assertEqual(
-            chart["indicators"][detection[2]]["bcolor"],
-            "maroon",
-        )
+        self.assertIn(chart["indicators"][detection[2]]["bcolor"], ("lime", "green"))
 
     def test_ignores_color_changes_without_a_valid_turning_pattern(self) -> None:
         cases = (

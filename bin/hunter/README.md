@@ -7,13 +7,17 @@
   se consultan al seleccionar símbolos.
 - **normal**: recorre los símbolos de Binance Spot y Futures, calcula el Squeeze
   y arranca el bot monitor y el escáner juntos. Solo envía imágenes a los
-  suscriptores cuando detecta un cambio de color en un valle del histograma:
-  el valle que se está formando: todas sus barras deben ser rojas antes de que
-  la última pase a rojo oscuro, o verde lima antes de que pase a verde oscuro.
-  El valle se delimita por el cruce del cero, así que los valles históricos no
-  afectan la detección. En los gráficos, el tramo activo se sombrea en azul y
-  se marca con `INICIO` y `FIN`, incluso mientras aún se está formando. Una
-  misma señal por vela no se reenvía en cada ciclo.
+  suscriptores cuando detecta una de estas señales:
+
+  1. **Valle rojo**: una o más barras negativas consecutivas son rojas (`red`) y
+     la barra actual cruza a positivo, en verde (`lime` o `green`). Si el tramo
+     negativo contiene barras de otro color, se descarta.
+  2. **Valle verde**: una o más barras positivas consecutivas son verde lima
+     (`lime`) y la barra actual pasa a verde oscuro (`green`).
+  3. **Sin señal**: no se usan patrones de valles históricos; la señal solo se
+     emite cuando el patrón termina en la barra actual. En los gráficos, el tramo
+     detectado se sombrea en azul y se marca con `INICIO` y `FIN`. Una misma
+     señal por vela no se reenvía en cada ciclo.
 
 Para cambiar de modo, edita `HUNTER_MODE` en `.env.dev` o pasa `--mode test` /
 `--mode normal` a `run.sh`.
@@ -27,6 +31,8 @@ En modo normal, Hunter guarda en SQLite el catálogo recibido de `/symbols` y el
 índice del símbolo que está consultando. Al reiniciar, reanuda desde ese índice;
 si el catálogo recibido cambió, empieza desde el primero. La ruta por defecto es
 `bin/hunter/data/hunter.db` y se puede cambiar con `HUNTER_DB_PATH`.
+Antes de guardarlo, ordena los símbolos que aparecen entre los 100 primeros de
+CoinGecko por capitalización; conserva el resto detrás, en el orden recibido.
 Envía `/subscribe` al bot para activar los envíos; no hace falta autenticarse.
 Usa una sola instancia de polling por token. También puedes iniciar únicamente
 el bot con `bin/hunter/monitor/run.sh`. `/unsubscribe` deja de recibir avisos y
