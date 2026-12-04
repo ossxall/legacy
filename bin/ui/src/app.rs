@@ -293,7 +293,11 @@ impl ChartApp {
             .inner_margin(egui::Margin::symmetric(8, 3))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.menu_button(RichText::new("+").strong().color(LIME), |ui| {
+                    let add_menu_text = RichText::new("+")
+                        .size(theme::TEXT_LG)
+                        .strong()
+                        .color(LIME);
+                    ui.menu_button(add_menu_text, |ui| {
                         ui.set_min_width(150.0);
                         for (label, source) in source_options(&symbol_catalog) {
                             egui::containers::menu::SubMenuButton::new(&label)
@@ -378,13 +382,20 @@ impl ChartApp {
                     .response
                     .on_hover_text("Add source, symbol, and timeframe");
                     if ui
-                        .selectable_label(self.info_bar_visible, "Info")
+                        .selectable_label(
+                            self.info_bar_visible,
+                            RichText::new("Info").size(theme::TEXT_LG),
+                        )
                         .on_hover_text("Show or hide the information bar")
                         .clicked()
                     {
                         toggle_info_bar = true;
                     }
-                    if ui.button("Logs").on_hover_text("Status and logs").clicked() {
+                    if ui
+                        .button(RichText::new("Logs").size(theme::TEXT_LG))
+                        .on_hover_text("Status and logs")
+                        .clicked()
+                    {
                         self.logs_open = true;
                         self.logger.set_dialog_open(true);
                     }
@@ -408,7 +419,7 @@ impl ChartApp {
                                                 "{} · {}  {}",
                                                 tab.key.source, display_symbol, tab.key.timeframe
                                             ))
-                                            .small()
+                                            .size(theme::TEXT_LG)
                                             .strong(),
                                         )
                                         .clicked()
@@ -417,7 +428,7 @@ impl ChartApp {
                                     }
 
                                     if ui
-                                        .small_button("×")
+                                        .button(RichText::new("×").size(theme::TEXT_LG))
                                         .on_hover_text("Close tab")
                                         .clicked()
                                     {
@@ -842,7 +853,11 @@ impl ChartApp {
                     .show(ui, |ui| {
                         for entry in &entries {
                             ui.horizontal_wrapped(|ui| {
-                                ui.monospace(format_elapsed(entry.elapsed_ms));
+                                ui.label(
+                                    RichText::new(format_elapsed(entry.elapsed_ms))
+                                        .monospace()
+                                        .size(theme::TEXT_MICRO),
+                                );
                                 let (label, color) = match entry.level {
                                     LogLevel::Info => ("INFO", Color32::LIGHT_BLUE),
                                     LogLevel::Warning => ("WARN", Color32::YELLOW),
@@ -1055,6 +1070,7 @@ impl ChartApp {
                         ui.label(RichText::new("Current price").color(MUTED));
                         ui.label(
                             RichText::new(format_market_price(*current_price))
+                                .size(theme::TEXT_3XL)
                                 .monospace()
                                 .strong()
                                 .color(TEXT),
@@ -1084,7 +1100,7 @@ impl ChartApp {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(&formatted_price)
-                                        .size(24.0)
+                                        .size(theme::TEXT_3XL)
                                         .monospace()
                                         .strong()
                                         .color(Color32::RED),
@@ -1159,7 +1175,12 @@ impl ChartApp {
         if info_bar_visible {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&tab.key.source).small().color(MUTED));
-                ui.heading(RichText::new(&tab.key.symbol).strong().color(TEXT));
+                ui.heading(
+                    RichText::new(&tab.key.symbol)
+                        .size(theme::TEXT_XL)
+                        .strong()
+                        .color(TEXT),
+                );
                 ui.label(
                     RichText::new(&tab.key.timeframe)
                         .strong()
@@ -1192,24 +1213,28 @@ impl ChartApp {
                     ui.label(RichText::new("O").color(MUTED).small());
                     ui.label(
                         RichText::new(format_exact_decimal(&last.exact.open))
+                            .size(theme::TEXT_SM)
                             .color(TEXT)
                             .monospace(),
                     );
                     ui.label(RichText::new("H").color(MUTED).small());
                     ui.label(
                         RichText::new(format_exact_decimal(&last.exact.high))
+                            .size(theme::TEXT_SM)
                             .color(TEXT)
                             .monospace(),
                     );
                     ui.label(RichText::new("L").color(MUTED).small());
                     ui.label(
                         RichText::new(format_exact_decimal(&last.exact.low))
+                            .size(theme::TEXT_SM)
                             .color(TEXT)
                             .monospace(),
                     );
                     ui.label(RichText::new("C").color(MUTED).small());
                     ui.label(
                         RichText::new(format_exact_decimal(&last.exact.close))
+                            .size(theme::TEXT_SM)
                             .color(change_color)
                             .monospace()
                             .strong(),
@@ -1217,6 +1242,7 @@ impl ChartApp {
                     ui.label(RichText::new("VOL").color(MUTED).small());
                     ui.label(
                         RichText::new(format_exact_decimal(&last.exact.volume))
+                            .size(theme::TEXT_SM)
                             .color(TEXT)
                             .monospace(),
                     );
@@ -1270,7 +1296,7 @@ impl ChartApp {
             if ui
                 .add_enabled(
                     tab.active_chart_page > 0,
-                    egui::Button::new("‹").small(),
+                    egui::Button::new(RichText::new("‹").size(theme::TEXT_LG)),
                 )
                 .on_hover_text("Previous page")
                 .clicked()
@@ -1291,7 +1317,7 @@ impl ChartApp {
             if ui
                 .add_enabled(
                     tab.active_chart_page + 1 < page_count,
-                    egui::Button::new("›").small(),
+                    egui::Button::new(RichText::new("›").size(theme::TEXT_LG)),
                 )
                 .on_hover_text("Next page")
                 .clicked()
@@ -1320,6 +1346,7 @@ impl ChartApp {
                     };
                     let response = ui.label(
                         RichText::new(countdown_text)
+                            .size(theme::TEXT_MICRO)
                             .color(countdown_color)
                             .monospace()
                             .strong(),

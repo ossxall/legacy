@@ -163,8 +163,8 @@ pub fn show(
         )
         .set_margin_fraction(egui::Vec2::new(0.05, 0.12))
         .grid_color(GRID)
-        .y_axis_position(HPlacement::Right)
-        .x_axis_formatter(|mark, range| shared::format_time_axis(mark.value, range))
+        .custom_x_axes(vec![shared::time_axis_hints()])
+        .custom_y_axes(vec![shared::value_axis_hints(HPlacement::Right)])
         .show_axes(Vec2b::new(true, true))
         .show_x(true)
         .allow_zoom(Vec2b::new(true, true))
@@ -172,7 +172,7 @@ pub fn show(
         .allow_scroll(Vec2b::new(true, true))
         .allow_axis_zoom_drag(false)
         .allow_boxed_zoom(false)
-        .legend(Legend::default())
+        .legend(Legend::default().text_style(egui::TextStyle::Small))
         .show(ui, |plot_ui| {
             if let Some((axis, bounds)) = inverted_axis_zoom {
                 match axis {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Actualiza en SQLite rankings de mercados Binance por volumen de 24 horas."""
+"""Actualiza catálogos de símbolos de Binance y Twelve Data en SQLite."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import sys
 import time
 from typing import Protocol
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
@@ -26,7 +27,17 @@ BINANCE_FUTURES_TICKER_24H_URL = "https://fapi.binance.com/fapi/v1/ticker/24hr"
 BINANCE_SPOT_EXCHANGE_INFO_URL = "https://api.binance.com/api/v3/exchangeInfo"
 BINANCE_SPOT_TICKER_24H_URL = "https://api.binance.com/api/v3/ticker/24hr"
 BINANCE_SOURCES = ("binance-futures", "binance-spot")
-SYMBOL_SOURCES = BINANCE_SOURCES
+TWELVEDATA_API_URL = "https://api.twelvedata.com"
+TWELVEDATA_CATALOGS = (
+    ("stocks", "data"),
+    ("forex_pairs", "data"),
+    ("cryptocurrencies", "data"),
+    ("etfs", "data"),
+    ("funds", "result.list"),
+    ("commodities", "data"),
+    ("bonds", "result.list"),
+)
+SYMBOL_SOURCES = (*BINANCE_SOURCES, "twelvedata")
 MAX_RETRIES = 5
 DEFAULT_REFRESH_INTERVAL_SECONDS = 7 * 24 * 60 * 60
 DEFAULT_RETRY_INTERVAL_SECONDS = 5 * 60
@@ -49,6 +60,7 @@ class Settings:
     retry_interval_seconds: float
     database_path: Path
     sources: tuple[str, ...]
+    twelve_data_api_key: str | None = None
 
 
 class MarketDataClient(Protocol):
@@ -59,6 +71,8 @@ class MarketDataClient(Protocol):
     def get_binance_spot_exchange_info(self) -> object: ...
 
     def get_binance_spot_ticker_24h(self) -> object: ...
+
+    def get_twelvedata_catalog(self, catalog: str) -> object: ...
 
 
 def load_dotenv() -> None:
@@ -99,7 +113,7 @@ def parse_sources(value: str) -> tuple[str, ...]:
     if invalid:
         raise argparse.ArgumentTypeError(
             f"fuente(s) no válida(s): {', '.join(invalid)}; "
-            "usa binance-futures y/o binance-spot"
+            "usa binance-futures, binance-spot y/o twelvedata"
         )
     if not sources:
         raise argparse.ArgumentTypeError("debes indicar al menos una fuente")
@@ -136,8 +150,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     default_sources = "binance-futures,binance-spot"
     parser = argparse.ArgumentParser(
         description=(
-            "Actualiza los catálogos Binance Futures USDⓈ-M y Spot en SQLite, "
-            "ordenados por volumen cotizado de las últimas 24 horas."
+            "Actualiza los catálogos de Binance y Twelve Data en SQLite."
         )
     )
     parser.add_argument(
@@ -185,12 +198,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 class ApiClient:
-    def _get_json(self, url: str) -> object:
+    def __init__(self, twelve_data_api_key: str | None = None) -> None:
+        self.twelve_data_api_key = twelve_data_api_key
+
+    def _get_json(
+        self,
+        url: str,
+        provider: str = "Binance",
+        timeout_seconds: int = 30,
+    ) -> object:
         request = Request(url, headers={"User-Agent": "legacy-symbols-service/1.0"})
 
         for attempt in range(MAX_RETRIES):
             try:
-                with urlopen(request, timeout=30) as response:
+                with urlopen(request, timeout=timeout_seconds) as response:
                     return json.loads(response.read().decode("utf-8"))
             except HTTPError as error:
                 body = error.read().decode("utf-8", errors="replace")
@@ -200,7 +221,8 @@ class ApiClient:
                     if wait is None:
                         wait = min(60.0, 2.0**attempt)
                     logger.warning(
-                        "Binance respondió HTTP %s; reintento %d/%d en %.1f s",
+                        "%s respondió HTTP %s; reintento %d/%d en %.1f s",
+                        provider,
                         error.code,
                         attempt + 1,
                         MAX_RETRIES - 1,
@@ -208,12 +230,15 @@ class ApiClient:
                     )
                     time.sleep(wait)
                     continue
-                raise RuntimeError(f"respuesta HTTP {error.code}: {body}") from None
+                raise RuntimeError(
+                    f"respuesta HTTP {error.code} de {provider}: {body}"
+                ) from None
             except (TimeoutError, URLError, OSError) as error:
                 if attempt < MAX_RETRIES - 1:
                     wait = min(60.0, 2.0**attempt)
                     logger.warning(
-                        "Error de conexión con Binance (%s); reintento %d/%d en %.1f s",
+                        "Error de conexión con %s (%s); reintento %d/%d en %.1f s",
+                        provider,
                         error,
                         attempt + 1,
                         MAX_RETRIES - 1,
@@ -221,11 +246,13 @@ class ApiClient:
                     )
                     time.sleep(wait)
                     continue
-                raise RuntimeError(f"error de conexión con Binance: {error}") from None
+                raise RuntimeError(
+                    f"error de conexión con {provider}: {error}"
+                ) from None
             except (json.JSONDecodeError, UnicodeDecodeError) as error:
                 raise RuntimeError(f"respuesta JSON inválida: {error}") from None
 
-        raise RuntimeError("se agotaron los reintentos de Binance")
+        raise RuntimeError(f"se agotaron los reintentos de {provider}")
 
     def get_binance_futures_exchange_info(self) -> object:
         return self._get_json(BINANCE_FUTURES_EXCHANGE_INFO_URL)
@@ -238,6 +265,21 @@ class ApiClient:
 
     def get_binance_spot_ticker_24h(self) -> object:
         return self._get_json(BINANCE_SPOT_TICKER_24H_URL)
+
+    def get_twelvedata_catalog(self, catalog: str) -> object:
+        if not self.twelve_data_api_key:
+            raise RuntimeError(
+                "SYMBOLS_TWELVEDATA_API_KEY es obligatorio para la fuente twelvedata"
+            )
+        if catalog not in {name for name, _ in TWELVEDATA_CATALOGS}:
+            raise ValueError(f"catálogo Twelve Data no válido: {catalog}")
+        query = urlencode({"apikey": self.twelve_data_api_key})
+        url = f"{TWELVEDATA_API_URL}/{catalog}?{query}"
+        return self._get_json(
+            url,
+            provider="Twelve Data",
+            timeout_seconds=120,
+        )
 
 
 def finite_quote_volume(value: object) -> float | None:
@@ -344,6 +386,8 @@ def _collect_source(
         tickers = _tickers_by_symbol(client.get_binance_spot_ticker_24h(), "Spot")
         market_key = "binance_spot_market"
         ticker_key = "binance_spot_ticker_24h"
+    elif source == "twelvedata":
+        return _collect_twelvedata(client)
     else:
         raise ValueError(f"fuente no válida: {source}")
 
@@ -368,11 +412,66 @@ def _collect_source(
     ]
 
 
+def _catalog_items(response: object, catalog: str, result_path: str) -> list[object]:
+    if not isinstance(response, dict):
+        raise RuntimeError(f"respuesta inesperada de Twelve Data /{catalog}")
+    if response.get("status") == "error":
+        message = response.get("message", "error de la API")
+        raise RuntimeError(f"Twelve Data /{catalog}: {message}")
+
+    items: object = response
+    for key in result_path.split("."):
+        if not isinstance(items, dict):
+            items = None
+            break
+        items = items.get(key)
+    if not isinstance(items, list):
+        raise RuntimeError(f"respuesta inesperada de Twelve Data /{catalog}")
+    return items
+
+
+def _collect_twelvedata(client: MarketDataClient) -> list[SymbolRecord]:
+    """Combine the asset catalogs into one symbol list usable by the UI/feed."""
+    assets_by_symbol: dict[str, tuple[str, dict[str, object]]] = {}
+    for catalog, result_path in TWELVEDATA_CATALOGS:
+        items = _catalog_items(
+            client.get_twelvedata_catalog(catalog),
+            catalog,
+            result_path,
+        )
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            symbol = item.get("symbol")
+            if not isinstance(symbol, str) or not symbol.strip():
+                continue
+            # A symbol is the feed's lookup key. Keep one deterministic record if
+            # the same symbol appears in multiple Twelve Data asset catalogs.
+            assets_by_symbol.setdefault(
+                symbol,
+                (catalog, item),
+            )
+
+    return [
+        SymbolRecord(
+            rank=rank,
+            symbol=symbol,
+            # The asset catalog endpoints do not expose volume or a rank metric.
+            quote_volume_24h=0.0,
+            source_data={"catalog": catalog, "asset": asset},
+        )
+        for rank, (symbol, (catalog, asset)) in enumerate(
+            sorted(assets_by_symbol.items(), key=lambda entry: (entry[0].casefold(), entry[0])),
+            start=1,
+        )
+    ]
+
+
 def collect_ranked_symbols(
     sources: tuple[str, ...],
     client: MarketDataClient,
 ) -> dict[str, list[SymbolRecord]]:
-    """Rank every available symbol in each requested Binance catalog."""
+    """Collect every available symbol for each requested source."""
     results: dict[str, list[SymbolRecord]] = {}
     for source in sources:
         try:
@@ -574,11 +673,14 @@ class SymbolStore:
                     )
 
             # Remove data for catalog sources that this version no longer serves.
+            supported_sources = ", ".join("?" for _ in SYMBOL_SOURCES)
             connection.execute(
-                "DELETE FROM symbols WHERE source NOT IN ('binance-futures', 'binance-spot')"
+                f"DELETE FROM symbols WHERE source NOT IN ({supported_sources})",
+                SYMBOL_SOURCES,
             )
             connection.execute(
-                "DELETE FROM source_updates WHERE source NOT IN ('binance-futures', 'binance-spot')"
+                f"DELETE FROM source_updates WHERE source NOT IN ({supported_sources})",
+                SYMBOL_SOURCES,
             )
 
     def replace_source(
@@ -711,11 +813,18 @@ class SymbolStore:
 
 
 def create_settings(args: argparse.Namespace) -> Settings:
+    sources = args.sources
+    twelve_data_api_key = os.getenv("SYMBOLS_TWELVEDATA_API_KEY", "").strip() or None
+    if "twelvedata" in sources and not twelve_data_api_key:
+        raise ValueError(
+            "SYMBOLS_TWELVEDATA_API_KEY es obligatorio cuando se incluye twelvedata"
+        )
     return Settings(
         refresh_interval_seconds=args.interval,
         retry_interval_seconds=args.retry_interval,
         database_path=args.db.expanduser(),
-        sources=args.sources,
+        sources=sources,
+        twelve_data_api_key=twelve_data_api_key,
     )
 
 
@@ -724,7 +833,7 @@ def refresh_sources(
     sources: tuple[str, ...],
     store: SymbolStore,
 ) -> dict[str, bool]:
-    client = ApiClient()
+    client = ApiClient(settings.twelve_data_api_key)
     symbols_by_source = collect_ranked_symbols(
         sources=sources,
         client=client,

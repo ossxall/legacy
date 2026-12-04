@@ -12,7 +12,7 @@ use eframe::egui;
 use crate::{
     app_log::AppLogger,
     market::{ChartDataRequest, ChartSnapshot},
-    theme::PANEL,
+    theme::{self, PANEL},
 };
 
 pub use indicator_worker::{IndicatorWorkerConfig, spawn_indicator_worker};
@@ -240,7 +240,7 @@ pub fn show_window(
     can_close: bool,
 ) -> bool {
     let mut open = true;
-    let title = egui::RichText::new(chart.kind.title()).small();
+    let title = egui::RichText::new(chart.kind.title()).size(theme::TEXT_XL);
     let mut window = egui::Window::new(title)
         .id(egui::Id::unique((
             "chart-window",

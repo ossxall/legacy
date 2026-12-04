@@ -11,7 +11,7 @@ use crate::{
     charts::shared::{self, show_waiting},
     charts::{ChartIndicatorData, ChartKind, IndicatorSnapshot, WavePoint},
     market::{ChartSnapshot, format_exact_decimal, format_numeric_price},
-    theme::{EMA_55, EMA_200, GRID, LIME, VOLUME},
+    theme::{self, EMA_55, EMA_200, GRID, LIME, VOLUME},
 };
 
 use super::{INITIAL_VISIBLE_BARS, indicators};
@@ -242,10 +242,14 @@ pub fn show(
     let price_tag_galley = bars.last().map(|bar| {
         ui.painter().layout_no_wrap(
             format_live_price(&bar.exact.close, price_decimals),
-            egui::FontId::monospace(11.0),
+            egui::FontId::monospace(theme::TEXT_XS),
             Color32::BLACK,
         )
     });
+    let price_axis_width = price_tag_galley
+        .as_ref()
+        .map_or(48.0, |galley| galley.size().x + 10.0)
+        .max(48.0);
     let available_chart_rect = ui.available_rect_before_wrap();
     let chart_rect = egui::Rect::from_min_size(
         available_chart_rect.min,
@@ -258,18 +262,16 @@ pub fn show(
         .height(ui.available_height().max(120.0))
         .default_x_bounds(x_min, x_max)
         .auto_bounds(egui::Vec2b::new(false, true))
-        .y_axis_min_width(
-            price_tag_galley
-                .as_ref()
-                .map_or(48.0, |galley| galley.size().x + 10.0)
-                .max(48.0),
-        )
         .link_axis(x_link, egui::Vec2b::new(true, false))
         .set_margin_fraction(egui::Vec2::new(0.05, 0.12))
         .grid_color(GRID.linear_multiply(0.1))
-        .y_axis_position(HPlacement::Right)
-        .x_axis_formatter(|mark, range| shared::format_time_axis(mark.value, range))
-        .y_axis_formatter(move |mark, _range| format_price(mark.value, price_decimals))
+        .custom_x_axes(vec![shared::time_axis_hints()])
+        .custom_y_axes(vec![
+            shared::formatted_value_axis_hints(HPlacement::Right, move |mark, _range| {
+                format_price(mark.value, price_decimals)
+            })
+            .min_thickness(price_axis_width),
+        ])
         .show_axes(egui::Vec2b::new(true, true))
         .show_x(true)
         .allow_zoom(egui::Vec2b::new(true, true))
@@ -606,7 +608,7 @@ pub fn show(
             let price_y = transform.position_from_point_y(price);
             let galley = ui.painter().layout_no_wrap(
                 format_price(price, price_decimals),
-                egui::FontId::monospace(11.0),
+                egui::FontId::monospace(theme::TEXT_XS),
                 Color32::BLACK,
             );
             let tag_height = galley.size().y + 6.0;

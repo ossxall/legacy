@@ -20,3 +20,23 @@
 - For indicators, avoid competing visually with the candles: use cyan (`#00FFFF`) for the fast moving average, DodgerBlue (`#1E90FF`) for the slow one, Gold (`#FFD700`) for the trend EMA and entries, Magenta (`#FF00FF`) for VWAP, MediumPurple (`#9370DB`) for RSI, and DeepSkyBlue (`#00BFFF`) for MACD. Use DimGray (`#696969`) for Bollinger bands.
 - For objects and signals, use DarkGreen (`#006400`) for demand zones, DarkRed (`#8B0000`) for supply zones, LimeGreen (`#32CD32`) for Take Profit, and Gainsboro (`#DCDCDC`) for annotations. The available secondary accents are MediumSeaGreen (`#3CB371`), GreenYellow (`#ADFF2F`), PaleGreen (`#98FB98`), Turquoise (`#40E0D0`), LightCoral (`#F08080`), and DarkSlateGray (`#2F4F4F`).
 - Apply yellow and orange sparingly for alerts and relevant levels; reserve violets and magentas for secondary indicators or oscillators, and grays for grids, separators, and subtle annotations. Always preserve contrast and the consistent meaning of each color.
+
+## Typography
+
+- Apply this font-size scale consistently throughout the UI. Treat the token names as semantic design tokens; reuse or define them in the shared typography/theme configuration rather than scattering ad hoc sizes across components.
+
+  | Token | Size | Use |
+  | --- | ---: | --- |
+  | `text-micro` | 10 px | Timestamps |
+  | `text-xs` | 12 px | Order Book |
+  | `text-sm` | 13 px | Secondary data |
+  | `text-base` | 14 px | General text |
+  | `text-lg` | 16 px | Navigation |
+  | `text-xl` | 21 px | Subtitles |
+  | `text-2xl` | 24 px | Headings |
+  | `text-3xl` | 34 px | Main prices |
+  | `text-4xl` | 42 px | KPIs |
+  | `text-5xl` | 55 px | Highlight values |
+
+- Choose the token by the role of the text, not by visual preference alone. Keep each role consistent across screens, and do not introduce a new size or change a token's value without an explicit design requirement.
+- If the UI framework does not support named tokens directly, map these names to its font-size mechanism in one shared place; preserve the exact pixel values and semantic uses above.

@@ -48,13 +48,20 @@ spec:
           envFrom:
             - configMapRef:
                 name: symbols-defaults
+          env:
+            - name: SYMBOLS_TWELVEDATA_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: symbols-twelvedata-credentials
+                  key: SYMBOLS_TWELVEDATA_API_KEY
+                  optional: true
           resources:
             requests:
-              cpu: 50m
-              memory: 64Mi
+              cpu: 100m
+              memory: 512Mi
             limits:
               cpu: 500m
-              memory: 256Mi
+              memory: 2Gi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -78,11 +85,11 @@ spec:
                 name: symbols-defaults
           resources:
             requests:
-              cpu: 25m
-              memory: 32Mi
+              cpu: 50m
+              memory: 256Mi
             limits:
               cpu: 200m
-              memory: 128Mi
+              memory: 1Gi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

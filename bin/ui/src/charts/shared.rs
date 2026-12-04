@@ -2,7 +2,10 @@ use std::ops::{Range, RangeInclusive};
 
 use eframe::egui::{self, RichText};
 
-use crate::{market::BarSnapshot, theme::MUTED};
+use crate::{
+    market::BarSnapshot,
+    theme::{self, MUTED},
+};
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
@@ -45,6 +48,28 @@ pub(super) fn format_time_axis(
     }
 }
 
+pub(super) fn time_axis_hints() -> egui_plot::AxisHints<'static> {
+    egui_plot::AxisHints::new_x()
+        .formatter(|mark, range| format_time_axis(mark.value, range))
+        .tick_label_font(egui::FontId::monospace(theme::TEXT_MICRO))
+}
+
+pub(super) fn value_axis_hints(placement: egui_plot::HPlacement) -> egui_plot::AxisHints<'static> {
+    egui_plot::AxisHints::new_y()
+        .placement(placement)
+        .tick_label_font(egui::FontId::proportional(theme::TEXT_SM))
+}
+
+pub(super) fn formatted_value_axis_hints<'a>(
+    placement: egui_plot::HPlacement,
+    formatter: impl Fn(egui_plot::GridMark, &RangeInclusive<f64>) -> String + 'a,
+) -> egui_plot::AxisHints<'a> {
+    egui_plot::AxisHints::new_y()
+        .formatter(formatter)
+        .placement(placement)
+        .tick_label_font(egui::FontId::proportional(theme::TEXT_SM))
+}
+
 /// Draw the timestamp under the crosshair in the plot's horizontal time axis.
 pub(super) fn show_time_tag(
     ui: &mut egui::Ui,
@@ -71,9 +96,11 @@ pub(super) fn show_time_tag(
 
     let timestamp = transform.value_from_position(pointer).x;
     let label = format_time_axis(timestamp, &transform.bounds().range_x());
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label, egui::FontId::monospace(11.0), egui::Color32::BLACK);
+    let galley = ui.painter().layout_no_wrap(
+        label,
+        egui::FontId::monospace(theme::TEXT_MICRO),
+        egui::Color32::BLACK,
+    );
     let tag_size = egui::vec2(
         (galley.size().x + 10.0).min(axis_rect.width()),
         galley.size().y + 6.0,

@@ -39,6 +39,17 @@ class SymbolsServerTests(unittest.TestCase):
             "binance-spot",
             [service.SymbolRecord(1, "BTCUSDT", 80.0)],
         )
+        self.store.replace_source(
+            "twelvedata",
+            [
+                service.SymbolRecord(
+                    1,
+                    "EUR/USD",
+                    0.0,
+                    source_data={"catalog": "forex_pairs"},
+                )
+            ],
+        )
         self.http_server = ThreadingHTTPServer(
             ("127.0.0.1", 0),
             server.make_handler(self.store),
@@ -66,15 +77,26 @@ class SymbolsServerTests(unittest.TestCase):
         self.assertIsNone(response["records"][0]["source_data"])
         self.assertNotIn("requested_top_n", response)
 
-    def test_without_source_returns_only_binance_catalogs(self) -> None:
+    def test_twelvedata_source_can_be_selected(self) -> None:
+        response = self.get_json("/symbols/twelvedata")
+
+        self.assertEqual(response["source"], "twelvedata")
+        self.assertEqual(response["symbols"], ["EUR/USD"])
+        self.assertEqual(response["records"][0]["quote_volume_24h"], 0.0)
+
+    def test_without_source_returns_all_catalogs(self) -> None:
         response = self.get_json("/symbols")
 
-        self.assertEqual(set(response), {"binance-futures", "binance-spot"})
+        self.assertEqual(
+            set(response),
+            {"binance-futures", "binance-spot", "twelvedata"},
+        )
         self.assertEqual(
             response["binance-futures"]["symbols"],
             ["BTCUSDT", "ETHUSDT"],
         )
         self.assertEqual(response["binance-spot"]["symbols"], ["BTCUSDT"])
+        self.assertEqual(response["twelvedata"]["symbols"], ["EUR/USD"])
         self.assertIsNone(response["binance-futures"]["records"][0]["source_data"])
 
     def test_source_data_can_be_requested_explicitly(self) -> None:
@@ -94,7 +116,10 @@ class SymbolsServerTests(unittest.TestCase):
 
         self.assertEqual(error.exception.code, 400)
         payload = json.loads(error.exception.read().decode("utf-8"))
-        self.assertEqual(payload["allowed_sources"], ["binance-futures", "binance-spot"])
+        self.assertEqual(
+            payload["allowed_sources"],
+            ["binance-futures", "binance-spot", "twelvedata"],
+        )
 
     def test_readiness_endpoint_checks_the_store(self) -> None:
         self.assertEqual(self.get_json("/readyz"), {"status": "ready"})

@@ -81,9 +81,11 @@ pub fn show(
         )
         .set_margin_fraction(egui::Vec2::new(0.05, 0.12))
         .grid_color(GRID)
-        .y_axis_position(egui_plot::HPlacement::Right)
-        .x_axis_formatter(|mark, range| shared::format_time_axis(mark.value, range))
-        .y_axis_formatter(|mark, _range| format!("{:.0}", mark.value))
+        .custom_x_axes(vec![shared::time_axis_hints()])
+        .custom_y_axes(vec![shared::formatted_value_axis_hints(
+            egui_plot::HPlacement::Right,
+            |mark, _range| format!("{:.0}", mark.value),
+        )])
         .show_axes(Vec2b::new(true, true))
         .show_x(true)
         .allow_zoom(Vec2b::new(true, true))

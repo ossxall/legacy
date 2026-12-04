@@ -290,7 +290,10 @@ fn parse_symbols_catalog(body: &str) -> Result<BTreeMap<String, SourceCatalog>, 
 
     let mut catalogs = BTreeMap::new();
     for (source, source_payload) in sources {
-        if !matches!(source.as_str(), "binance-futures" | "binance-spot") {
+        if !matches!(
+            source.as_str(),
+            "binance-futures" | "binance-spot" | "twelvedata"
+        ) {
             return Err(format!("unsupported catalog source: {source}"));
         }
         let response = parse_symbols_response(&source_payload.to_string(), source)
@@ -397,13 +400,15 @@ mod tests {
         let catalogs = parse_symbols_catalog(
             r#"{
                 "binance-futures":{"source":"binance-futures","count":1,"symbols":["BTCUSDT"]},
-                "binance-spot":{"source":"binance-spot","count":1,"symbols":["BTCUSDC"]}
+                "binance-spot":{"source":"binance-spot","count":1,"symbols":["BTCUSDC"]},
+                "twelvedata":{"source":"twelvedata","count":1,"symbols":["EUR/USD"]}
             }"#,
         )
         .unwrap();
 
         assert_eq!(catalogs["binance-futures"].symbols.as_ref(), ["BTCUSDT"]);
         assert_eq!(catalogs["binance-spot"].symbols.as_ref(), ["BTCUSDC"]);
+        assert_eq!(catalogs["twelvedata"].symbols.as_ref(), ["EUR/USD"]);
     }
 
     #[test]
