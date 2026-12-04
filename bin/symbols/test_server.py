@@ -8,6 +8,7 @@ from threading import Thread
 import unittest
 from urllib.error import HTTPError
 from urllib.request import urlopen
+from unittest.mock import patch
 
 import service
 import server
@@ -109,6 +110,20 @@ class SymbolsServerTests(unittest.TestCase):
             response["records"][0]["source_data"],
             {"binance_futures_ticker_24h": {"quoteVolume": "100"}},
         )
+
+    def test_symbols_response_is_cached_until_ttl_expires(self) -> None:
+        with patch("server.monotonic", side_effect=[100, 159, 160, 161]):
+            first = self.get_json("/symbols/binance-futures")
+            self.store.replace_source(
+                "binance-futures",
+                [service.SymbolRecord(1, "SOLUSDT", 25.0)],
+            )
+            still_cached = self.get_json("/symbols?source=binance-futures")
+            refreshed = self.get_json("/symbols/binance-futures")
+
+        self.assertEqual(first["symbols"], ["BTCUSDT", "ETHUSDT"])
+        self.assertEqual(still_cached["symbols"], ["BTCUSDT", "ETHUSDT"])
+        self.assertEqual(refreshed["symbols"], ["SOLUSDT"])
 
     def test_unsupported_source_is_not_allowed(self) -> None:
         with self.assertRaises(HTTPError) as error:

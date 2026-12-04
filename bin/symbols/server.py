@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+from threading import Lock
+from time import monotonic
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from service import SYMBOL_SOURCES, SymbolStore, load_dotenv
@@ -18,8 +20,34 @@ from service import SYMBOL_SOURCES, SymbolStore, load_dotenv
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8790
+SYMBOLS_CACHE_TTL_SECONDS = 60
 SOURCES = SYMBOL_SOURCES
 logger = logging.getLogger("symbols.http")
+
+
+class SymbolsResponseCache:
+    """Caché en memoria de respuestas HTTP de /symbols, con expiración perezosa."""
+
+    def __init__(self, ttl_seconds: float = SYMBOLS_CACHE_TTL_SECONDS) -> None:
+        self.ttl_seconds = ttl_seconds
+        self._entries: dict[tuple[str | None, bool], tuple[float, bytes]] = {}
+        self._lock = Lock()
+
+    def get(self, key: tuple[str | None, bool]) -> bytes | None:
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+
+            expires_at, body = entry
+            if monotonic() >= expires_at:
+                del self._entries[key]
+                return None
+            return body
+
+    def set(self, key: tuple[str | None, bool], body: bytes) -> None:
+        with self._lock:
+            self._entries[key] = (monotonic() + self.ttl_seconds, body)
 
 
 def valid_port(value: str) -> int:
@@ -61,17 +89,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def make_handler(store: SymbolStore) -> type[BaseHTTPRequestHandler]:
+    response_cache = SymbolsResponseCache()
+
     class SymbolsRequestHandler(BaseHTTPRequestHandler):
         server_version = "SymbolsHTTP/1.0"
 
-        def _send_json(self, status: int, payload: object) -> None:
-            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        def _send_json_body(self, status: int, body: bytes) -> None:
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
+
+        def _send_json(self, status: int, payload: object) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self._send_json_body(status, body)
 
         def _get_source(self, source: str, include_source_data: bool = False) -> None:
             if source not in SOURCES:
@@ -83,13 +116,20 @@ def make_handler(store: SymbolStore) -> type[BaseHTTPRequestHandler]:
                     },
                 )
                 return
+            cache_key = (source, include_source_data)
+            cached_body = response_cache.get(cache_key)
+            if cached_body is not None:
+                self._send_json_body(200, cached_body)
+                return
             try:
                 snapshot = store.get_snapshot(source, include_source_data=include_source_data)
             except sqlite3.Error:
                 logger.exception("Error leyendo símbolos de SQLite")
                 self._send_json(500, {"error": "no se pudieron leer los símbolos"})
                 return
-            self._send_json(200, snapshot)
+            body = json.dumps(snapshot, ensure_ascii=False).encode("utf-8")
+            response_cache.set(cache_key, body)
+            self._send_json_body(200, body)
 
         def do_GET(self) -> None:
             parsed_url = urlsplit(self.path)
@@ -138,6 +178,11 @@ def make_handler(store: SymbolStore) -> type[BaseHTTPRequestHandler]:
                         include_source_data=include_source_data,
                     )
                     return
+                cache_key = (None, include_source_data)
+                cached_body = response_cache.get(cache_key)
+                if cached_body is not None:
+                    self._send_json_body(200, cached_body)
+                    return
                 try:
                     snapshots = {
                         source: store.get_snapshot(
@@ -150,7 +195,9 @@ def make_handler(store: SymbolStore) -> type[BaseHTTPRequestHandler]:
                     logger.exception("Error leyendo símbolos de SQLite")
                     self._send_json(500, {"error": "no se pudieron leer los símbolos"})
                     return
-                self._send_json(200, snapshots)
+                body = json.dumps(snapshots, ensure_ascii=False).encode("utf-8")
+                response_cache.set(cache_key, body)
+                self._send_json_body(200, body)
                 return
 
             if path.startswith("/symbols/"):
