@@ -1,0 +1,148 @@
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
+
+import visualize_squeeze
+
+
+class VisualizeSqueezeTests(unittest.TestCase):
+    def test_env_file_loads_defaults_without_overriding_exported_values(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            env_path = Path(temp_dir) / ".env.dev"
+            env_path.write_text(
+                "HUNTER_MODE=test\nUI_MARKET_URL='http://market.test'\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"HUNTER_MODE": "normal"}, clear=True):
+                visualize_squeeze.load_env_file(env_path)
+
+                self.assertEqual(os.environ["HUNTER_MODE"], "normal")
+                self.assertEqual(os.environ["UI_MARKET_URL"], "http://market.test")
+
+    def test_parse_args_supports_normal_telegram_mode(self) -> None:
+        args = visualize_squeeze.parse_args(
+            [
+                "--mode",
+                "normal",
+                "--interval-seconds",
+                "60",
+                "--subscriber-poll-seconds",
+                "5",
+            ]
+        )
+
+        self.assertEqual(args.mode, "normal")
+        self.assertEqual(args.interval_seconds, 60)
+        self.assertEqual(args.subscriber_poll_seconds, 5)
+
+    @patch("visualize_squeeze.time.sleep")
+    def test_wait_for_subscribers_polls_until_someone_subscribes(self, sleep_mock) -> None:
+        store = Mock()
+        store.path = Path("/tmp/subscribers.json")
+        store.load.side_effect = [set(), {12345}]
+
+        subscribers = visualize_squeeze.wait_for_subscribers(store, 5)
+
+        self.assertEqual(subscribers, {12345})
+        sleep_mock.assert_called_once_with(5)
+
+    def test_parse_market_candles_validates_and_preserves_rows(self) -> None:
+        candles = [
+            {
+                "open_time": 1_700_000_000_000,
+                "open": "100",
+                "high": "110",
+                "low": "90",
+                "close": "105",
+                "volume": "12.5",
+            }
+        ]
+
+        self.assertEqual(
+            visualize_squeeze.parse_market_candles({"candles": candles}),
+            candles,
+        )
+
+    def test_parse_market_candles_rejects_invalid_values(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "campos OHLCV"):
+            visualize_squeeze.parse_market_candles(
+                {"candles": [{"open_time": 1, "close": "10"}]}
+            )
+        with self.assertRaisesRegex(RuntimeError, "no finitos"):
+            visualize_squeeze.parse_market_candles(
+                {
+                    "candles": [
+                        {
+                            "open_time": 1,
+                            "open": "1",
+                            "high": "nan",
+                            "low": "0",
+                            "close": "1",
+                            "volume": "1",
+                        }
+                    ]
+                }
+            )
+
+    @patch("visualize_squeeze.urlopen")
+    def test_fetch_market_candles_requests_selected_market_and_timeframe(
+        self,
+        urlopen_mock,
+    ) -> None:
+        payload = {
+            "candles": [
+                {
+                    "open_time": 1_700_000_000_000,
+                    "open": "100",
+                    "high": "110",
+                    "low": "90",
+                    "close": "105",
+                    "volume": "12.5",
+                }
+            ]
+        }
+        response = urlopen_mock.return_value.__enter__.return_value
+        response.read.return_value = json.dumps(payload).encode("utf-8")
+
+        candles = visualize_squeeze.fetch_market_candles(
+            "http://market.test/",
+            "binance-spot",
+            "BTCUSDT",
+            timeframe="4h",
+            limit=250,
+        )
+
+        request = urlopen_mock.call_args.args[0]
+        self.assertEqual(urlsplit(request.full_url).path, "/live/market/klines")
+        self.assertEqual(
+            parse_qs(urlsplit(request.full_url).query),
+            {
+                "symbol": ["BTCUSDT"],
+                "timeframe": ["4h"],
+                "limit": ["250"],
+                "source": ["binance-spot"],
+            },
+        )
+        self.assertEqual(len(candles), 1)
+
+    @patch("visualize_squeeze.urlopen", side_effect=TimeoutError("timed out"))
+    def test_fetch_market_candles_reports_timeout_duration(self, _urlopen_mock) -> None:
+        with self.assertRaisesRegex(
+            visualize_squeeze.MarketTimeoutError,
+            "timeout esperando.*2 s",
+        ):
+            visualize_squeeze.fetch_market_candles(
+                "http://market.test",
+                "binance-futures",
+                "BTCUSDT",
+                timeout=2,
+            )
+
+if __name__ == "__main__":
+    unittest.main()
