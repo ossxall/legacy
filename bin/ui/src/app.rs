@@ -644,15 +644,28 @@ impl ChartApp {
 
     fn activate_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
-            if self.active_tab != index {
+            let tab_changed = self.active_tab != index;
+            if tab_changed {
                 let tab = &mut self.tabs[index];
                 while tab.bar_close_rx.try_recv().is_ok() {}
                 tab.pending_bar_close_timestamps_ms.clear();
                 tab.countdown_zero_timestamp_ms = None;
             }
+            let page_reset = self.tabs[index].active_chart_page != 0;
+            self.tabs[index].active_chart_page = 0;
             self.active_tab = index;
             self.active_feed_id
                 .store(self.tabs[index].feed_id, Ordering::Relaxed);
+
+            if tab_changed || page_reset {
+                let message = if page_reset {
+                    "Tab selected; chart page reset to 1"
+                } else {
+                    "Tab selected"
+                };
+                self.logger
+                    .info(Some(feed_label(&self.tabs[index].key)), message);
+            }
         }
     }
 
@@ -679,10 +692,6 @@ impl ChartApp {
 
         if let Some(index) = selected_tab {
             self.activate_tab(index);
-            self.logger.info(
-                Some(feed_label(&self.tabs[index].key)),
-                "Tab selected with keyboard",
-            );
         }
     }
 
@@ -790,9 +799,17 @@ impl ChartApp {
                 .store(self.tabs[self.active_tab].feed_id, Ordering::Relaxed);
             if active_tab_closed {
                 let active_tab = &mut self.tabs[self.active_tab];
+                let page_reset = active_tab.active_chart_page != 0;
+                active_tab.active_chart_page = 0;
                 while active_tab.bar_close_rx.try_recv().is_ok() {}
                 active_tab.pending_bar_close_timestamps_ms.clear();
                 active_tab.countdown_zero_timestamp_ms = None;
+                if page_reset {
+                    self.logger.info(
+                        Some(feed_label(&active_tab.key)),
+                        "Active tab changed after close; chart page reset to 1",
+                    );
+                }
             }
         }
     }
