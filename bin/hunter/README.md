@@ -23,6 +23,10 @@ El modo normal requiere `HUNTER_TELEGRAM_BOT_TOKEN` (también se acepta
 activa de `/subscribe`; si aún no hay suscriptores, el escáner espera. No se
 necesita configurar un `chat_id`.
 Para cambiar el intervalo, usa `HUNTER_SYMBOL_INTERVAL_SECONDS` en `.env.dev`.
+En modo normal, Hunter guarda en SQLite el catálogo recibido de `/symbols` y el
+índice del símbolo que está consultando. Al reiniciar, reanuda desde ese índice;
+si el catálogo recibido cambió, empieza desde el primero. La ruta por defecto es
+`bin/hunter/data/hunter.db` y se puede cambiar con `HUNTER_DB_PATH`.
 Envía `/subscribe` al bot para activar los envíos; no hace falta autenticarse.
 Usa una sola instancia de polling por token. También puedes iniciar únicamente
 el bot con `bin/hunter/monitor/run.sh`. `/unsubscribe` deja de recibir avisos y

@@ -12,6 +12,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import time
 from urllib.error import HTTPError, URLError
@@ -20,6 +21,7 @@ from urllib.request import Request, urlopen
 
 import fetch_symbols
 from indicators.squeeze import calculate_squeeze
+from scanner_progress import ScannerProgress
 
 
 DEFAULT_MARKET_URL = "http://10.97.30.50"
@@ -527,8 +529,34 @@ async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
         )
     )
 
+    database_path = Path(
+        os.getenv(
+            "HUNTER_DB_PATH",
+            str(Path(__file__).resolve().parent / "data" / "hunter.db"),
+        )
+    ).expanduser()
+    try:
+        progress = ScannerProgress(database_path)
+        entries, current_index = await asyncio.to_thread(progress.load)
+    except (OSError, sqlite3.Error, RuntimeError) as error:
+        logger.exception("No se pudo abrir la persistencia SQLite de Hunter: %s", error)
+        return
+
     catalogs = None
-    while catalogs is None and not stop_event.is_set():
+    if entries:
+        try:
+            catalogs = await asyncio.to_thread(
+                fetch_symbols.fetch_symbols,
+                symbols_url,
+                timeout=timeout,
+            )
+        except RuntimeError as error:
+            logger.warning(
+                "No se pudo consultar /symbols; se usará el catálogo guardado "
+                "en SQLite: %s",
+                error,
+            )
+    while catalogs is None and not entries and not stop_event.is_set():
         try:
             catalogs = await asyncio.to_thread(
                 fetch_symbols.fetch_symbols,
@@ -542,16 +570,32 @@ async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
             except asyncio.TimeoutError:
                 pass
 
-    if stop_event.is_set() or catalogs is None:
+    if stop_event.is_set():
         return
 
-    entries = [
-        (source, symbol)
-        for source, symbols in catalogs.items()
-        for symbol in symbols
-    ]
+    if catalogs is not None:
+        fetched_entries = [
+            (source, symbol)
+            for source, symbols in catalogs.items()
+            for symbol in symbols
+        ]
+        if fetched_entries:
+            entries = fetched_entries
+        elif not entries:
+            logger.error("/symbols no devolvió símbolos para escanear")
+            return
+        else:
+            logger.warning(
+                "/symbols no devolvió símbolos; se usará el catálogo guardado en SQLite"
+            )
     if not entries:
         logger.error("/symbols no devolvió símbolos para escanear")
+        return
+
+    try:
+        current_index = await asyncio.to_thread(progress.save_catalog, entries)
+    except (OSError, sqlite3.Error, RuntimeError, ValueError):
+        logger.exception("No se pudo guardar el catálogo del escáner en SQLite")
         return
 
     logger.info(
@@ -559,12 +603,19 @@ async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
         len(entries),
         interval_seconds,
     )
+    logger.info(
+        "Progreso restaurado desde SQLite: símbolo %d/%d",
+        current_index + 1,
+        len(entries),
+    )
     if not subscribers:
         logger.info("Esperando /subscribe antes de consultar el primer símbolo")
     next_symbol_at = 0.0
     sent_signals: dict[tuple[str, str, int], tuple[str, int]] = {}
     while not stop_event.is_set():
-        for index, (source, symbol) in enumerate(entries, start=1):
+        for position in range(current_index, len(entries)):
+            index = position + 1
+            source, symbol = entries[position]
             while not subscribers and not stop_event.is_set():
                 await asyncio.sleep(subscriber_poll_seconds)
             if stop_event.is_set():
@@ -590,6 +641,11 @@ async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
                     return
 
             next_symbol_at = time.monotonic() + interval_seconds
+            try:
+                await asyncio.to_thread(progress.save_index, position)
+            except (OSError, sqlite3.Error, RuntimeError, ValueError):
+                logger.exception("No se pudo guardar el índice del escáner en SQLite")
+                return
             try:
                 candles = await asyncio.to_thread(
                     fetch_market_candles,
@@ -661,6 +717,12 @@ async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:
                 delivered,
             )
 
+        current_index = 0
+        try:
+            await asyncio.to_thread(progress.save_index, current_index)
+        except (OSError, sqlite3.Error, RuntimeError, ValueError):
+            logger.exception("No se pudo reiniciar el índice del escáner en SQLite")
+            return
         logger.info("Ciclo de símbolos completado; empieza otro")
 
 
