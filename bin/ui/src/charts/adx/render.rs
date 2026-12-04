@@ -9,7 +9,7 @@ use crate::{
     charts::shared::{self, show_waiting},
     charts::{AdxIndicatorData, AdxPoint, ChartIndicatorData, ChartKind, IndicatorSnapshot},
     market::ChartSnapshot,
-    theme::{GRID, LIME, TEXT},
+    theme::{GRID, LIME, TEXT, TEXT_SM},
 };
 
 use super::PERIOD;
@@ -21,7 +21,8 @@ const INITIAL_VISIBLE_BARS: usize = 200;
 const ADX_FIRST_BAR: usize = (2 * PERIOD - 1) as usize;
 const WEAK_TREND_LEVEL: f64 = 20.0;
 const SLOPE_ANGLE_SCALE: f64 = 10.0;
-const SLOPE_COMPASS_SIZE: f32 = 68.0;
+const SLOPE_BOX_WIDTH: f32 = 154.0;
+const SLOPE_BOX_HEIGHT: f32 = 70.0;
 const DEFAULT_CURVATURE_SAMPLES: usize = 4;
 const MIN_CURVATURE_SAMPLES: usize = 3;
 const MAX_CURVATURE_SAMPLES: usize = 100;
@@ -99,7 +100,6 @@ pub fn show(
 
     let curvature = calculate_adx_curvature(&data.points, settings.curvature_samples);
     show_latest_values(ui, data, settings, curvature);
-    show_latest_slope(ui, data);
     if data.points.iter().all(|point| point.adx.is_none()) {
         ui.label(
             egui::RichText::new(format!(
@@ -233,6 +233,13 @@ pub fn show(
         &plot_response.transform,
         plot_response.inner,
         chart_rect,
+    );
+    show_slope_compass_box(
+        ui,
+        *plot_response.transform.frame(),
+        latest_adx_slope(&data.points),
+        feed_id,
+        chart_id,
     );
 }
 
@@ -401,54 +408,83 @@ fn show_latest_values(
     });
 }
 
-fn show_latest_slope(ui: &mut egui::Ui, data: &AdxIndicatorData) {
-    let slope = latest_adx_slope(&data.points);
-    ui.horizontal(|ui| {
-        let (compass_rect, compass_response) = ui.allocate_exact_size(
-            egui::vec2(SLOPE_COMPASS_SIZE, SLOPE_COMPASS_SIZE),
-            egui::Sense::hover(),
-        );
-        paint_slope_compass(ui, compass_rect, slope);
-        compass_response.on_hover_text(
-            "El centro representa el penúltimo ADX. La aguja muestra la variación hasta el último; cada 10 puntos ADX por barra equivalen a 45°.",
-        );
+fn show_slope_compass_box(
+    ui: &mut egui::Ui,
+    plot_frame: egui::Rect,
+    slope: Option<AdxSlope>,
+    feed_id: u64,
+    chart_id: u64,
+) {
+    let box_height = SLOPE_BOX_HEIGHT.min(plot_frame.height() - 8.0);
+    if plot_frame.width() < SLOPE_BOX_WIDTH + 16.0 || box_height < 58.0 {
+        return;
+    }
 
-        ui.vertical(|ui| {
-            ui.label(egui::RichText::new("ADX slope").color(GRID).small());
-            if let Some(slope) = slope {
-                ui.label(
-                    egui::RichText::new(format!("{:+.1}°", slope.angle_degrees))
-                        .color(ADX_COLOR)
-                        .monospace()
-                        .small(),
-                );
-                ui.label(
-                    egui::RichText::new(format!("Δ {:+.2} ADX", slope.delta))
-                        .color(TEXT)
-                        .monospace()
-                        .small(),
-                );
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{:.2} → {:.2}",
-                        slope.previous, slope.latest
-                    ))
-                    .color(GRID)
-                    .monospace()
-                    .small(),
-                );
-            } else {
-                ui.label(egui::RichText::new("Esperando 2 valores").color(GRID).small());
-                ui.label(egui::RichText::new("—").color(TEXT).small());
-            }
-        });
-    });
+    let box_rect = egui::Rect::from_min_size(
+        plot_frame.min + egui::vec2(8.0, 8.0),
+        egui::vec2(SLOPE_BOX_WIDTH, box_height),
+    );
+    let painter = ui.painter().with_clip_rect(plot_frame);
+    painter.rect_filled(box_rect, 3.0, Color32::from_rgba_unmultiplied(0, 0, 0, 238));
+    painter.rect_stroke(
+        box_rect,
+        3.0,
+        Stroke::new(1.0, GRID),
+        egui::StrokeKind::Inside,
+    );
+    paint_slope_compass(&painter, box_rect, slope);
+
+    let text_left = box_rect.left() + 60.0;
+    let text_font = egui::FontId::proportional(TEXT_SM);
+    painter.text(
+        egui::pos2(text_left, box_rect.top() + 13.0),
+        egui::Align2::LEFT_CENTER,
+        "ADX slope",
+        text_font.clone(),
+        GRID,
+    );
+    if let Some(slope) = slope {
+        painter.text(
+            egui::pos2(text_left, box_rect.top() + 34.0),
+            egui::Align2::LEFT_CENTER,
+            format!("{:+.1}°", slope.angle_degrees),
+            egui::FontId::monospace(TEXT_SM),
+            ADX_COLOR,
+        );
+        painter.text(
+            egui::pos2(text_left, box_rect.top() + 54.0),
+            egui::Align2::LEFT_CENTER,
+            format!("Δ {:+.2}", slope.delta),
+            egui::FontId::monospace(TEXT_SM),
+            TEXT,
+        );
+    } else {
+        painter.text(
+            egui::pos2(text_left, box_rect.top() + 38.0),
+            egui::Align2::LEFT_CENTER,
+            "Waiting ADX",
+            text_font,
+            GRID,
+        );
+    }
+
+    let explanation = slope.map_or_else(
+        || "Waiting for two valid ADX values.".to_owned(),
+        |slope| {
+            format!(
+                "Center: penultimate ADX {:.2}; latest ADX {:.2}; change {:+.2}. Angle uses atan(change / 10), so 10 ADX points per bar equal 45°.",
+                slope.previous, slope.latest, slope.delta
+            )
+        },
+    );
+    let box_id = ui.make_persistent_id(egui::IdSalt::new(("adx-slope-compass", feed_id, chart_id)));
+    ui.interact(box_rect, box_id, egui::Sense::hover())
+        .on_hover_text(explanation);
 }
 
-fn paint_slope_compass(ui: &egui::Ui, rect: egui::Rect, slope: Option<AdxSlope>) {
-    let painter = ui.painter().with_clip_rect(rect);
-    let center = rect.center();
-    let radius = rect.width().min(rect.height()) * 0.42;
+fn paint_slope_compass(painter: &egui::Painter, rect: egui::Rect, slope: Option<AdxSlope>) {
+    let center = egui::pos2(rect.left() + 31.0, rect.center().y);
+    let radius = (rect.height() * 0.38).min(26.0);
     painter.circle_filled(center, radius, Color32::BLACK);
     painter.circle_stroke(center, radius, Stroke::new(1.0, GRID));
 
