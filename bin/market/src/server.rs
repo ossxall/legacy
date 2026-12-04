@@ -697,13 +697,13 @@ fn validate_query(
         ));
     }
     let symbol = requested_symbol.to_ascii_uppercase();
-    if !(2..=30).contains(&symbol.len())
+    if !(2..=30).contains(&symbol.chars().count())
         || !symbol
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'-'))
+            .chars()
+            .all(|character| character.is_alphanumeric() || matches!(character, '/' | '.' | '-'))
     {
         return Err(ApiError::bad_request(
-            "symbol must contain 2-30 ASCII letters, digits, '/', '.' or '-'",
+            "symbol must contain 2-30 letters or digits, '/', '.' or '-'",
         ));
     }
     let timeframe = validate_timeframe(&query.timeframe)
@@ -876,6 +876,22 @@ mod tests {
         };
         assert!(validate_query(&invalid, true).is_err());
         assert!(validate_limit(Some("1501")).is_err());
+    }
+
+    #[test]
+    fn preserves_official_binance_symbols_with_unicode_letters() {
+        let official_symbol = "牛来USDT";
+        let query = MarketQuery {
+            symbol: official_symbol.to_string(),
+            timeframe: "1m".to_string(),
+            limit: Some("10".to_string()),
+            source: Some("binance-futures".to_string()),
+            symbol_metadata: None,
+        };
+
+        let (_, symbol, _, _) = validate_query(&query, true).unwrap();
+
+        assert_eq!(symbol, official_symbol);
     }
 
     #[test]
