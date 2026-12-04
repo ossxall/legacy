@@ -50,6 +50,8 @@ Comandos:
 El bot no requiere autenticación. Para recibir avisos y gráficos, envía
 `/subscribe` (o `/subscribo`) en un chat privado. El ID se guarda en
 `monitor/data/subscribers.json` para conservar la suscripción al reiniciar. En
+respuesta, el bot envía un gráfico de muestra generado con velas OHLCV
+sintéticas; no representa datos ni una señal real de mercado. En
 modo normal, el escáner de Hunter corre dentro de este mismo proceso y envía los
 gráficos a los suscriptores activos; no inicies otro poller con el mismo token.
 Configura `MONITOR_SUBSCRIBERS_FILE` si necesitas cambiar el archivo persistente.

@@ -301,8 +301,12 @@ def _make_chart_image(chart: dict, plt, mdates) -> tuple[bytes, str]:
     )
     state = _draw_squeeze_axes(price_axis, squeeze_axis, chart, mdates)
     market_name = "Futures" if chart["source"] == "binance-futures" else "Spot"
+    example_signal = chart.get("example_signal")
+    example_prefix = "EJEMPLO OHLCV · " if example_signal else ""
+    signal_suffix = f" · {example_signal}" if example_signal else ""
     figure.suptitle(
-        f"Binance {market_name} · {chart['symbol']} · {DEFAULT_TIMEFRAME} · {state}"
+        f"{example_prefix}Binance {market_name} · {chart['symbol']} · "
+        f"{DEFAULT_TIMEFRAME} · {state}{signal_suffix}"
     )
     figure.tight_layout(rect=(0, 0, 1, 0.95))
     image = BytesIO()
@@ -339,6 +343,58 @@ def _detect_color_change_signal(rows: list[dict]) -> str | None:
         return "valle verde"
 
     return None
+
+
+def _make_example_chart() -> dict:
+    """Genera velas OHLCV sintéticas cuya última barra activa la señal roja."""
+    candles = []
+    previous_close = None
+    candle_count = 60
+    start_time = 1_700_000_000_000
+    candle_duration_ms = 4 * 60 * 60 * 1000
+
+    for index in range(candle_count):
+        close = 200.0 - 0.1 * index - 0.01 * index**2
+        if index == candle_count - 1:
+            close += 3.0
+        open_price = previous_close if previous_close is not None else close + 0.2
+        candles.append(
+            {
+                "open_time": start_time + index * candle_duration_ms,
+                "open": open_price,
+                "high": max(open_price, close) + 0.8,
+                "low": min(open_price, close) - 0.8,
+                "close": close,
+                "volume": 100.0 + index,
+            }
+        )
+        previous_close = close
+
+    indicators = calculate_squeeze(candles)
+    signal = _detect_color_change_signal(indicators)
+    if signal != "valle rojo":
+        raise RuntimeError("las velas de ejemplo no activaron la señal esperada")
+
+    return {
+        "source": "binance-spot",
+        "symbol": "DEMOUSDT",
+        "candles": candles,
+        "indicators": indicators,
+        "example_signal": signal,
+    }
+
+
+def make_example_chart_image() -> bytes:
+    """Crea una imagen de ejemplo con datos OHLCV sintéticos para Telegram."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.dates as mdates
+    import matplotlib.pyplot as plt
+
+    plt.style.use("dark_background")
+    image, _state = _make_chart_image(_make_example_chart(), plt, mdates)
+    return image
 
 
 async def run_telegram_scanner(bot, subscribers: set[int], stop_event) -> None:

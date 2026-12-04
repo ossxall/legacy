@@ -426,7 +426,7 @@ def create_dispatcher(
     from aiogram import Dispatcher, F, Router
     from aiogram.filters import Command
     from aiogram.filters.command import CommandObject
-    from aiogram.types import Message
+    from aiogram.types import BufferedInputFile, Message
 
     router = Router(name="live-monitor")
     signal_subscribers = subscribers if subscribers is not None else set()
@@ -483,6 +483,26 @@ def create_dispatcher(
             "Suscripción activada. Recibirás los avisos del monitor y los gráficos "
             "de Hunter en modo normal."
         )
+        try:
+            try:
+                from ..visualize_squeeze import make_example_chart_image
+            except ImportError:
+                from visualize_squeeze import make_example_chart_image
+
+            image = await asyncio.to_thread(make_example_chart_image)
+            await message.answer_photo(
+                photo=BufferedInputFile(image, filename="hunter-ejemplo.png"),
+                caption=(
+                    "Ejemplo del gráfico que recibirás. Usa velas OHLCV sintéticas "
+                    "y muestra una señal de prueba; no son datos ni una señal real."
+                ),
+            )
+        except Exception:
+            logger.exception("No se pudo enviar el gráfico de ejemplo de Hunter")
+            await message.answer(
+                "La suscripción quedó activa, pero no se pudo enviar la imagen "
+                "de ejemplo."
+            )
 
     @router.message(Command("unsubscribe"))
     async def unsubscribe_from_signals(message: Message) -> None:

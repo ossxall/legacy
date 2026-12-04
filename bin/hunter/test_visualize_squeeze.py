@@ -67,6 +67,16 @@ class VisualizeSqueezeTests(unittest.TestCase):
             "valle verde",
         )
 
+    def test_example_ohlcv_triggers_the_red_valley_signal_on_last_bar(self) -> None:
+        chart = visualize_squeeze._make_example_chart()
+
+        self.assertEqual(len(chart["candles"]), 60)
+        self.assertEqual(
+            visualize_squeeze._detect_color_change_signal(chart["indicators"]),
+            "valle rojo",
+        )
+        self.assertEqual(chart["example_signal"], "valle rojo")
+
     def test_ignores_color_changes_without_a_valid_turning_pattern(self) -> None:
         cases = (
             [],
