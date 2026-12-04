@@ -1236,7 +1236,11 @@ impl ChartApp {
 
         if info_bar_visible {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&tab.key.source).small().color(MUTED));
+                ui.label(
+                    RichText::new(&tab.key.source)
+                        .size(theme::TEXT_BASE)
+                        .color(MUTED),
+                );
                 ui.heading(
                     RichText::new(&tab.key.symbol)
                         .size(theme::TEXT_XL)
@@ -1245,6 +1249,7 @@ impl ChartApp {
                 );
                 ui.label(
                     RichText::new(&tab.key.timeframe)
+                        .size(theme::TEXT_BASE)
                         .strong()
                         .color(LIME)
                         .background_color(Color32::from_rgb(22, 48, 34)),
@@ -1257,13 +1262,13 @@ impl ChartApp {
                     };
                     ui.label(
                         RichText::new(format!("● {status_text}"))
-                            .color(status_color)
-                            .small(),
+                            .size(theme::TEXT_BASE)
+                            .color(status_color),
                     );
                     ui.label(
                         RichText::new(format!("{} OHLCV candles", snapshot.bars.len()))
-                            .color(MUTED)
-                            .small(),
+                            .size(theme::TEXT_BASE)
+                            .color(MUTED),
                     );
                 });
             });
@@ -1272,39 +1277,39 @@ impl ChartApp {
             if let Some(last) = last {
                 let change_color = if last.candle.is_bullish() { LIME } else { TEXT };
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("O").color(MUTED).small());
+                    ui.label(RichText::new("O").size(theme::TEXT_BASE).color(MUTED));
                     ui.label(
                         RichText::new(format_exact_decimal(&last.exact.open))
-                            .size(theme::TEXT_SM)
+                            .size(theme::TEXT_BASE)
                             .color(TEXT)
                             .monospace(),
                     );
-                    ui.label(RichText::new("H").color(MUTED).small());
+                    ui.label(RichText::new("H").size(theme::TEXT_BASE).color(MUTED));
                     ui.label(
                         RichText::new(format_exact_decimal(&last.exact.high))
-                            .size(theme::TEXT_SM)
+                            .size(theme::TEXT_BASE)
                             .color(TEXT)
                             .monospace(),
                     );
-                    ui.label(RichText::new("L").color(MUTED).small());
+                    ui.label(RichText::new("L").size(theme::TEXT_BASE).color(MUTED));
                     ui.label(
                         RichText::new(format_exact_decimal(&last.exact.low))
-                            .size(theme::TEXT_SM)
+                            .size(theme::TEXT_BASE)
                             .color(TEXT)
                             .monospace(),
                     );
-                    ui.label(RichText::new("C").color(MUTED).small());
+                    ui.label(RichText::new("C").size(theme::TEXT_BASE).color(MUTED));
                     ui.label(
                         RichText::new(format_exact_decimal(&last.exact.close))
-                            .size(theme::TEXT_SM)
+                            .size(theme::TEXT_BASE)
                             .color(change_color)
                             .monospace()
                             .strong(),
                     );
-                    ui.label(RichText::new("VOL").color(MUTED).small());
+                    ui.label(RichText::new("VOL").size(theme::TEXT_BASE).color(MUTED));
                     ui.label(
                         RichText::new(format_exact_decimal(&last.exact.volume))
-                            .size(theme::TEXT_SM)
+                            .size(theme::TEXT_BASE)
                             .color(TEXT)
                             .monospace(),
                     );
