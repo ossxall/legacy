@@ -342,22 +342,12 @@ def _color_change_signal(previous: dict, current: dict) -> str | None:
 
 
 def _detect_color_change_signal(rows: list[dict]) -> str | None:
-    """Detecta una señal nueva en la última barra, ausente de las barras previas."""
+    """Detecta si la última barra acaba de formar un valle."""
     if len(rows) < 2:
         return None
 
-    signal = _color_change_signal(rows[-2], rows[-1])
-    if signal is None:
-        return None
-
-    # La última transición solo cuenta como nueva si esta misma señal no aparece
-    # antes en el historial recibido para el símbolo.
-    previous_rows = rows[:-1]
-    for previous, current in zip(previous_rows, previous_rows[1:]):
-        if _color_change_signal(previous, current) == signal:
-            return None
-
-    return signal
+    # Solo se evalúa el valle de la barra actual; valles anteriores no lo invalidan.
+    return _color_change_signal(rows[-2], rows[-1])
 
 
 def _make_example_chart() -> dict:

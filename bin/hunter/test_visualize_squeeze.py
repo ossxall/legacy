@@ -67,7 +67,7 @@ class VisualizeSqueezeTests(unittest.TestCase):
             "valle verde",
         )
 
-    def test_ignores_red_valley_if_same_pattern_appeared_in_earlier_bars(self) -> None:
+    def test_detects_current_red_valley_even_if_same_pattern_appeared_earlier(self) -> None:
         rows = [
             {"val": -1.0, "bcolor": "red"},
             {"val": -0.5, "bcolor": "maroon"},
@@ -76,9 +76,12 @@ class VisualizeSqueezeTests(unittest.TestCase):
             {"val": -1.5, "bcolor": "maroon"},
         ]
 
-        self.assertIsNone(visualize_squeeze._detect_color_change_signal(rows))
+        self.assertEqual(
+            visualize_squeeze._detect_color_change_signal(rows),
+            "valle rojo",
+        )
 
-    def test_allows_new_red_valley_after_an_earlier_green_valley(self) -> None:
+    def test_detects_current_red_valley_after_an_earlier_green_valley(self) -> None:
         rows = [
             {"val": 1.0, "bcolor": "lime"},
             {"val": 0.5, "bcolor": "green"},
