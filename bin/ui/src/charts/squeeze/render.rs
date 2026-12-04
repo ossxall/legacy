@@ -105,10 +105,10 @@ pub fn show(
     let plot_response = Plot::new(("squeeze", feed_id, chart_id))
         .height(plot_height)
         .default_x_bounds(x_min, x_max)
-        .default_y_bounds(-1.0, 1.0)
+        // Squeeze momentum is denominated in price units; auto-fit it per market
+        // so small-magnitude symbols such as EUR/USD remain visible.
         .auto_bounds(Vec2b::new(false, true))
-        .include_y(-1.0)
-        .include_y(1.0)
+        .include_y(0.0)
         .link_axis(
             egui::Id::NULL.with(("ohlcv-time-axis", feed_id)),
             Vec2b::new(true, false),
@@ -165,7 +165,7 @@ fn show_latest_values(ui: &mut egui::Ui, data: &SqueezeIndicatorData) {
             ui.separator();
             ui.label(egui::RichText::new("Momentum").color(GRID).small());
             ui.label(
-                egui::RichText::new(format!("{:.4}", point.value.unwrap_or_default()))
+                egui::RichText::new(format_momentum(point.value.unwrap_or_default()))
                     .color(momentum_color(
                         point
                             .histogram_color
@@ -192,6 +192,23 @@ fn show_latest_values(ui: &mut egui::Ui, data: &SqueezeIndicatorData) {
                 .small(),
         );
     });
+}
+
+fn format_momentum(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+
+    let mut formatted = format!("{value:.12}");
+    if let Some(decimal_point) = formatted.find('.') {
+        while formatted.ends_with('0') {
+            formatted.pop();
+        }
+        if formatted.len() == decimal_point + 1 {
+            formatted.pop();
+        }
+    }
+    formatted
 }
 
 fn points_for_state(points: &[SqueezePoint], state: SqueezeState) -> Vec<[f64; 2]> {
@@ -265,5 +282,23 @@ fn state_label(state: SqueezeState) -> (&'static str, Color32) {
         SqueezeState::NoSqueeze => ("No squeeze", NO_SQUEEZE_COLOR),
         SqueezeState::On => ("Squeeze active", SQUEEZE_ON_COLOR),
         SqueezeState::Off => ("Squeeze released", SQUEEZE_OFF_COLOR),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_momentum;
+
+    #[test]
+    fn momentum_format_preserves_small_forex_values() {
+        assert_eq!(format_momentum(0.00001234), "0.00001234");
+        assert_eq!(format_momentum(-0.00001234), "-0.00001234");
+        assert_eq!(format_momentum(0.0), "0");
+    }
+
+    #[test]
+    fn momentum_format_trims_unneeded_trailing_zeroes() {
+        assert_eq!(format_momentum(1.25), "1.25");
+        assert_eq!(format_momentum(1.0), "1");
     }
 }
