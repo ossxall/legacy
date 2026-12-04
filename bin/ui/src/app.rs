@@ -1413,7 +1413,7 @@ impl ChartApp {
                     };
                     let response = ui.label(
                         RichText::new(countdown_text)
-                            .size(theme::TEXT_MICRO)
+                            .size(theme::TEXT_BASE)
                             .color(countdown_color)
                             .monospace()
                             .strong(),
@@ -1428,7 +1428,11 @@ impl ChartApp {
                     } else {
                         response.on_hover_text("Waiting for the last Bar.");
                     }
-                    ui.label(RichText::new("Bar close").color(MUTED).small());
+                    ui.label(
+                        RichText::new("Bar close")
+                            .size(theme::TEXT_BASE)
+                            .color(MUTED),
+                    );
                 },
             );
         });
