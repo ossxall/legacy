@@ -1,4 +1,8 @@
+use std::sync::Arc;
+
 use eframe::egui::{self, Color32, Stroke};
+
+const IBM_PLEX_MONO: &str = "IBM Plex Mono";
 
 pub const TEXT_MICRO: f32 = 10.0;
 #[allow(dead_code)] // Reserved for order-book text outside chart windows.
@@ -25,7 +29,29 @@ pub const GRID: Color32 = Color32::from_rgb(119, 136, 153);
 pub const TEXT: Color32 = Color32::WHITE;
 pub const MUTED: Color32 = GRID;
 
+fn ibm_plex_mono_font_definitions() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        IBM_PLEX_MONO.to_owned(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "assets/font/IBM_Plex_Mono/IBMPlexMono-Regular.ttf"
+        ))),
+    );
+
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts
+            .families
+            .get_mut(&family)
+            .expect("egui default font families are available")
+            .insert(0, IBM_PLEX_MONO.to_owned());
+    }
+
+    fonts
+}
+
 pub fn set_green_dark_theme(ctx: &egui::Context) {
+    ctx.set_fonts(ibm_plex_mono_font_definitions());
+
     ctx.all_styles_mut(|style| {
         style
             .text_styles
@@ -84,6 +110,21 @@ mod tests {
         assert_eq!(
             style.text_styles[&egui::TextStyle::Monospace].size,
             TEXT_BASE
+        );
+    }
+
+    #[test]
+    fn ibm_plex_mono_is_primary_for_both_font_families() {
+        let fonts = super::ibm_plex_mono_font_definitions();
+
+        assert!(fonts.font_data.contains_key(super::IBM_PLEX_MONO));
+        assert_eq!(
+            fonts.families[&FontFamily::Proportional][0],
+            super::IBM_PLEX_MONO
+        );
+        assert_eq!(
+            fonts.families[&FontFamily::Monospace][0],
+            super::IBM_PLEX_MONO
         );
     }
 }
