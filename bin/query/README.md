@@ -8,8 +8,15 @@ ignoran. Pulsa `Esc` para salir; `Ctrl+C` también detiene el programa.
 
 La petición envía la letra normalizada a mayúscula como JSON, por ejemplo
 `{"key":"B"}`. La consola muestra la señal, el estado HTTP, la duración total del
-`curl_easy_perform` en milisegundos y cuántas conexiones nuevas abrió libcurl
-para esa petición (`0` normalmente indica que reutilizó una conexión existente).
+`curl_easy_perform` en milisegundos, el desglose de tiempos de libcurl y cuántas
+conexiones nuevas abrió libcurl para esa petición (`0` normalmente indica que
+reutilizó una conexión existente).
+
+El desglose muestra DNS, conexión TCP, TLS, preparación antes de enviar, espera
+hasta el primer byte de respuesta y descarga del resto de la respuesta. Son
+duraciones por fase en milisegundos, no acumulados. Si se reutiliza una conexión,
+DNS, TCP y TLS normalmente aparecerán como `0`; en ese caso, `espera_primer_byte`
+incluye el envío de la petición y el tiempo del servidor hasta responder.
 
 ## Instalar y ejecutar
 

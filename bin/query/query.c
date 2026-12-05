@@ -48,6 +48,13 @@ static double elapsed_milliseconds(const struct timespec *start,
     return seconds * 1000.0 + nanoseconds / 1000000.0;
 }
 
+static double phase_milliseconds(double end_seconds, double start_seconds)
+{
+    return end_seconds > start_seconds
+               ? (end_seconds - start_seconds) * 1000.0
+               : 0.0;
+}
+
 static bool enable_raw_input(void)
 {
     struct termios raw_terminal;
@@ -207,15 +214,38 @@ int main(void)
 
         long response_code = 0;
         long new_connections = 0;
+        double name_lookup_seconds = 0.0;
+        double connect_seconds = 0.0;
+        double appconnect_seconds = 0.0;
+        double pretransfer_seconds = 0.0;
+        double starttransfer_seconds = 0.0;
+        double total_seconds = 0.0;
         (void)curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
         (void)curl_easy_getinfo(curl, CURLINFO_NUM_CONNECTS, &new_connections);
+        (void)curl_easy_getinfo(curl, CURLINFO_NAMELOOKUP_TIME, &name_lookup_seconds);
+        (void)curl_easy_getinfo(curl, CURLINFO_CONNECT_TIME, &connect_seconds);
+        (void)curl_easy_getinfo(curl, CURLINFO_APPCONNECT_TIME, &appconnect_seconds);
+        (void)curl_easy_getinfo(curl, CURLINFO_PRETRANSFER_TIME, &pretransfer_seconds);
+        (void)curl_easy_getinfo(curl, CURLINFO_STARTTRANSFER_TIME, &starttransfer_seconds);
+        (void)curl_easy_getinfo(curl, CURLINFO_TOTAL_TIME, &total_seconds);
+
+        const double connection_ready_seconds =
+            appconnect_seconds > connect_seconds ? appconnect_seconds : connect_seconds;
 
         ++request_number;
-        printf("[%lu] señal=%c HTTP=%ld duración=%.3f ms conexiones_nuevas=%ld",
+        printf("[%lu] señal=%c HTTP=%ld duración=%.3f ms "
+               "dns=%.3f ms tcp=%.3f ms tls=%.3f ms preparación=%.3f ms "
+               "espera_primer_byte=%.3f ms descarga=%.3f ms conexiones_nuevas=%ld",
                request_number,
                signal,
                response_code,
                elapsed_milliseconds(&start, &end),
+               name_lookup_seconds * 1000.0,
+               phase_milliseconds(connect_seconds, name_lookup_seconds),
+               phase_milliseconds(appconnect_seconds, connect_seconds),
+               phase_milliseconds(pretransfer_seconds, connection_ready_seconds),
+               phase_milliseconds(starttransfer_seconds, pretransfer_seconds),
+               phase_milliseconds(total_seconds, starttransfer_seconds),
                new_connections);
 
         if (curl_status != CURLE_OK) {
