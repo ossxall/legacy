@@ -103,7 +103,7 @@ const CHART_AREA_RESIZE_DEBOUNCE: Duration = Duration::from_millis(150);
 const MAX_CHART_PAGES: usize = 3;
 const MAX_CHARTS: usize = 8;
 const TWELVEDATA_SOURCE: (&str, &str) = ("Twelve Data", "twelvedata");
-const INTRADAY_PRESET_TIMEFRAMES: [&str; 4] = ["1d", "4h", "30m", "5m"];
+const INTRADAY_PRESET_TIMEFRAMES: [&str; 5] = ["1d", "4h", "30m", "5m", "1m"];
 const TIMEFRAME_OPTIONS: [&str; 14] = [
     "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w",
 ];
@@ -637,7 +637,7 @@ impl ChartApp {
         );
         self.logger.info(
             Some(feed_label(&first_key)),
-            "Loading Intraday preset: 1D, 4h, 30m, 5m",
+            "Loading Intraday preset: 1D, 4h, 30m, 5m, 1m",
         );
 
         for timeframe in INTRADAY_PRESET_TIMEFRAMES {
@@ -1181,7 +1181,7 @@ impl ChartApp {
                 }
                 if ui
                     .add_enabled(can_load, egui::Button::new("Intraday preset"))
-                    .on_hover_text("Open tabs for 1D, 4h, 30m, and 5m")
+                    .on_hover_text("Open tabs for 1D, 4h, 30m, 5m, and 1m")
                     .clicked()
                 {
                     selected_market = Some((
@@ -1930,7 +1930,7 @@ mod tests {
 
     #[test]
     fn intraday_preset_has_expected_timeframes_and_daily_label() {
-        assert_eq!(INTRADAY_PRESET_TIMEFRAMES, ["1d", "4h", "30m", "5m"]);
+        assert_eq!(INTRADAY_PRESET_TIMEFRAMES, ["1d", "4h", "30m", "5m", "1m"]);
         assert_eq!(timeframe_label("1d"), "1D");
         assert_eq!(timeframe_label("4h"), "4h");
     }

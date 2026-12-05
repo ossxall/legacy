@@ -53,9 +53,9 @@ Kubernetes overlay, Twelve Data
 provides `EUR/USD`. The UI offers timeframes from `1m` to `1w`; the feed
 also supports `1M`, which is not offered in the UI because its duration depends on the
 calendar month.
-At startup, choose «Intraday preset» to open tabs for `1D`, `4h`, `30m`, and
-`5m` for the selected source and symbol, or use «Load chart» to open a single
-timeframe.
+At startup, choose «Intraday preset» to open tabs for `1D`, `4h`, `30m`, `5m`,
+and `1m` for the selected source and symbol, or use «Load chart» to open a
+single timeframe.
 
 ## Data and charts
 
