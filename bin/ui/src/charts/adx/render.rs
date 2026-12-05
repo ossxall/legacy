@@ -1,7 +1,6 @@
 use eframe::egui::{self, Color32, Stroke, Vec2b};
 use egui_plot::{
-    Axis, HLine, HPlacement, Legend, Line, LineStyle, MarkerShape, Plot, PlotBounds, PlotMemory,
-    PlotPoints, Points,
+    Axis, HLine, HPlacement, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points,
 };
 
 use crate::{
@@ -122,7 +121,6 @@ pub fn show(
         &bars[first_visible_bar..],
         shared::timeframe_seconds(timeframe),
     );
-    let inverted_axis_zoom = reverse_axis_zoom_drag(ui, feed_id, chart_id);
     let adx = data
         .points
         .iter()
@@ -168,6 +166,8 @@ pub fn show(
         available_chart_rect.min,
         egui::vec2(available_chart_rect.width(), plot_height),
     );
+    let inverted_axis_zoom =
+        shared::reverse_axis_zoom_drag(ui, ("adx", feed_id, chart_id), plot_height);
     let plot_response = Plot::new(("adx", feed_id, chart_id))
         .height(plot_height)
         .default_x_bounds(x_min, x_max)
@@ -815,72 +815,6 @@ fn add_line(
                 .allow_hover(false),
         );
     }
-}
-
-fn reverse_axis_zoom_drag(
-    ui: &mut egui::Ui,
-    feed_id: u64,
-    chart_id: u64,
-) -> Option<(Axis, PlotBounds)> {
-    let plot_id = ui.make_persistent_id(egui::IdSalt::new(("adx", feed_id, chart_id)));
-    let previous_transform = PlotMemory::load(ui.ctx(), plot_id)?.transform();
-    let plot_rect = *previous_transform.frame();
-    let available_rect = ui.available_rect_before_wrap();
-    let chart_rect = egui::Rect::from_min_size(
-        available_rect.min,
-        egui::vec2(available_rect.width(), ui.available_height().max(120.0)),
-    );
-    let x_axis_rect = egui::Rect::from_min_max(
-        egui::pos2(plot_rect.left(), plot_rect.bottom()),
-        egui::pos2(plot_rect.right(), chart_rect.bottom()),
-    );
-    let y_axis_rect = egui::Rect::from_min_max(
-        egui::pos2(plot_rect.right(), chart_rect.top()),
-        egui::pos2(chart_rect.right(), plot_rect.bottom()),
-    );
-    let x_axis_response = ui
-        .interact(
-            x_axis_rect,
-            ui.make_persistent_id(("adx-x-axis-zoom", feed_id, chart_id)),
-            egui::Sense::drag(),
-        )
-        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-    let y_axis_response = ui
-        .interact(
-            y_axis_rect,
-            ui.make_persistent_id(("adx-y-axis-zoom", feed_id, chart_id)),
-            egui::Sense::drag(),
-        )
-        .on_hover_cursor(egui::CursorIcon::ResizeVertical);
-    let press_origin = ui.input(|input| input.pointer.press_origin())?;
-
-    let (axis, delta, center) = if x_axis_response.dragged_by(egui::PointerButton::Primary) {
-        (
-            Axis::X,
-            x_axis_response.drag_delta().x,
-            egui::pos2(press_origin.x, plot_rect.center().y),
-        )
-    } else if y_axis_response.dragged_by(egui::PointerButton::Primary) {
-        (
-            Axis::Y,
-            y_axis_response.drag_delta().y,
-            egui::pos2(plot_rect.center().x, press_origin.y),
-        )
-    } else {
-        return None;
-    };
-    if delta == 0.0 {
-        return None;
-    }
-
-    let zoom_factor = 1.0 + (-0.02 * delta).clamp(-1.0, 1.0);
-    let zoom = match axis {
-        Axis::X => egui::vec2(zoom_factor, 1.0),
-        Axis::Y => egui::vec2(1.0, zoom_factor),
-    };
-    let mut transform = previous_transform;
-    transform.zoom(zoom, center);
-    Some((axis, *transform.bounds()))
 }
 
 #[cfg(test)]

@@ -76,6 +76,77 @@ pub(super) fn show_waiting(ui: &mut egui::Ui) {
     });
 }
 
+/// Handle the reversed drag-to-zoom gesture on both plot axes.
+pub(super) fn reverse_axis_zoom_drag(
+    ui: &mut egui::Ui,
+    plot_id_salt: impl egui::AsIdSalt,
+    plot_height: f32,
+) -> Option<(egui_plot::Axis, egui_plot::PlotBounds)> {
+    let plot_id = ui.make_persistent_id(egui::IdSalt::new(plot_id_salt));
+    let previous_transform = egui_plot::PlotMemory::load(ui.ctx(), plot_id)?.transform();
+    let plot_rect = *previous_transform.frame();
+    let available_rect = ui.available_rect_before_wrap();
+    let chart_rect = egui::Rect::from_min_size(
+        available_rect.min,
+        egui::vec2(available_rect.width(), plot_height),
+    );
+    let x_axis_rect = egui::Rect::from_min_max(
+        egui::pos2(plot_rect.left(), plot_rect.bottom()),
+        egui::pos2(plot_rect.right(), chart_rect.bottom()),
+    );
+    let y_axis_rect = egui::Rect::from_min_max(
+        egui::pos2(plot_rect.right(), chart_rect.top()),
+        egui::pos2(chart_rect.right(), plot_rect.bottom()),
+    );
+    let x_axis_response = ui
+        .interact(
+            x_axis_rect,
+            plot_id.with("time-axis-zoom"),
+            egui::Sense::drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    let y_axis_response = ui
+        .interact(
+            y_axis_rect,
+            plot_id.with("value-axis-zoom"),
+            egui::Sense::drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+    let press_origin = ui.input(|input| input.pointer.press_origin())?;
+
+    let (axis, delta, center) = if x_axis_response.dragged_by(egui::PointerButton::Primary) {
+        (
+            egui_plot::Axis::X,
+            x_axis_response.drag_delta().x,
+            egui::pos2(press_origin.x, plot_rect.center().y),
+        )
+    } else if y_axis_response.dragged_by(egui::PointerButton::Primary) {
+        (
+            egui_plot::Axis::Y,
+            y_axis_response.drag_delta().y,
+            egui::pos2(plot_rect.center().x, press_origin.y),
+        )
+    } else {
+        return None;
+    };
+    if delta == 0.0 {
+        return None;
+    }
+
+    let zoom_factor = inverted_axis_zoom_factor(delta);
+    let zoom = match axis {
+        egui_plot::Axis::X => egui::vec2(zoom_factor, 1.0),
+        egui_plot::Axis::Y => egui::vec2(1.0, zoom_factor),
+    };
+    let mut transform = previous_transform;
+    transform.zoom(zoom, center);
+    Some((axis, *transform.bounds()))
+}
+
+fn inverted_axis_zoom_factor(delta: f32) -> f32 {
+    1.0 + (-0.02 * delta).clamp(-1.0, 1.0)
+}
+
 /// Format an axis tick using the interval chosen for the current zoom level.
 pub(super) fn format_time_axis(timestamp_seconds: f64, step_seconds: f64) -> String {
     if !timestamp_seconds.is_finite() {
@@ -383,9 +454,15 @@ pub(super) fn visible_range_with_neighbors<T>(
 mod tests {
     use super::{
         AVERAGE_SECONDS_PER_MONTH, SECONDS_PER_DAY, calendar_month_ticks, format_time_axis,
-        time_grid_spacer, visible_range, visible_range_with_neighbors,
+        inverted_axis_zoom_factor, time_grid_spacer, visible_range, visible_range_with_neighbors,
     };
     use egui_plot::GridInput;
+
+    #[test]
+    fn axis_drag_zoom_direction_is_inverted() {
+        assert!(inverted_axis_zoom_factor(10.0) < 1.0);
+        assert!(inverted_axis_zoom_factor(-10.0) > 1.0);
+    }
 
     #[test]
     fn time_axis_formats_ticks_at_their_calendar_scale() {

@@ -102,6 +102,8 @@ pub fn show(
         available_chart_rect.min,
         egui::vec2(available_chart_rect.width(), plot_height),
     );
+    let inverted_axis_zoom =
+        shared::reverse_axis_zoom_drag(ui, ("squeeze", feed_id, chart_id), plot_height);
     let plot_response = Plot::new(("squeeze", feed_id, chart_id))
         .height(plot_height)
         .default_x_bounds(x_min, x_max)
@@ -126,6 +128,13 @@ pub fn show(
         .allow_axis_zoom_drag(false)
         .allow_boxed_zoom(false)
         .show(ui, |plot_ui| {
+            if let Some((axis, bounds)) = inverted_axis_zoom {
+                match axis {
+                    egui_plot::Axis::X => plot_ui.set_plot_bounds_x(bounds.range_x()),
+                    egui_plot::Axis::Y => plot_ui.set_plot_bounds_y(bounds.range_y()),
+                }
+            }
+
             plot_ui.hline(
                 HLine::new("Zero", 0.0)
                     .color(GRID)

@@ -1,7 +1,7 @@
 use eframe::egui::{self, Color32, Shape, Stroke};
 use egui_plot::{
     Axis, FilledArea, HPlacement, Line, MarkerShape, Plot, PlotBounds, PlotGeometry, PlotItem,
-    PlotItemBase, PlotMemory, PlotPoint, PlotPoints, PlotTransform, PlotUi, Points, Polygon, Text,
+    PlotItemBase, PlotPoint, PlotPoints, PlotTransform, PlotUi, Points, Polygon, Text,
 };
 
 use std::ops::RangeInclusive;
@@ -227,11 +227,6 @@ pub fn show(
     let (all_x_min, all_x_max) = shared::x_bounds(bars, interval);
     let x_link = egui::Id::NULL.with(("ohlcv-time-axis", feed_id));
     let half_bar_width = interval * 0.24;
-    let inverted_axis_zoom = if fit_to_content {
-        None
-    } else {
-        reverse_axis_zoom_drag(ui, feed_id, chart_id)
-    };
 
     let (x_min, x_max) = if fit_to_content {
         (all_x_min, all_x_max)
@@ -261,6 +256,15 @@ pub fn show(
             ui.available_height().max(120.0),
         ),
     );
+    let inverted_axis_zoom = if fit_to_content {
+        None
+    } else {
+        shared::reverse_axis_zoom_drag(
+            ui,
+            ("ohlcv-main", feed_id, chart_id),
+            chart_rect.height(),
+        )
+    };
     let mut plot = Plot::new(("ohlcv-main", feed_id, chart_id))
         .height(ui.available_height().max(120.0))
         .default_x_bounds(x_min, x_max)
@@ -894,78 +898,6 @@ fn increment_decimal_digits(digits: &mut Vec<u8>) {
     digits.insert(0, b'1');
 }
 
-fn inverted_axis_zoom_factor(delta: f32) -> f32 {
-    1.0 + (-0.02 * delta).clamp(-1.0, 1.0)
-}
-
-/// `egui_plot` doesn't expose an option to reverse axis-drag zoom, so handle
-/// the two scale hit areas with the same behavior and an inverted delta.
-fn reverse_axis_zoom_drag(
-    ui: &mut egui::Ui,
-    feed_id: u64,
-    chart_id: u64,
-) -> Option<(Axis, egui_plot::PlotBounds)> {
-    let plot_id = ui.make_persistent_id(egui::IdSalt::new(("ohlcv-main", feed_id, chart_id)));
-    let previous_transform = PlotMemory::load(ui.ctx(), plot_id)?.transform();
-    let plot_rect = *previous_transform.frame();
-    let available_rect = ui.available_rect_before_wrap();
-    let chart_rect = egui::Rect::from_min_size(
-        available_rect.min,
-        egui::vec2(available_rect.width(), ui.available_height().max(120.0)),
-    );
-    let x_axis_rect = egui::Rect::from_min_max(
-        egui::pos2(plot_rect.left(), plot_rect.bottom()),
-        egui::pos2(plot_rect.right(), chart_rect.bottom()),
-    );
-    let y_axis_rect = egui::Rect::from_min_max(
-        egui::pos2(plot_rect.right(), chart_rect.top()),
-        egui::pos2(chart_rect.right(), plot_rect.bottom()),
-    );
-    let x_axis_response = ui
-        .interact(
-            x_axis_rect,
-            ui.make_persistent_id(("ohlcv-time-axis-zoom", feed_id, chart_id)),
-            egui::Sense::drag(),
-        )
-        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-    let y_axis_response = ui
-        .interact(
-            y_axis_rect,
-            ui.make_persistent_id(("ohlcv-price-axis-zoom", feed_id, chart_id)),
-            egui::Sense::drag(),
-        )
-        .on_hover_cursor(egui::CursorIcon::ResizeVertical);
-    let press_origin = ui.input(|input| input.pointer.press_origin())?;
-
-    let (axis, delta, center) = if x_axis_response.dragged_by(egui::PointerButton::Primary) {
-        (
-            Axis::X,
-            x_axis_response.drag_delta().x,
-            egui::pos2(press_origin.x, plot_rect.center().y),
-        )
-    } else if y_axis_response.dragged_by(egui::PointerButton::Primary) {
-        (
-            Axis::Y,
-            y_axis_response.drag_delta().y,
-            egui::pos2(plot_rect.center().x, press_origin.y),
-        )
-    } else {
-        return None;
-    };
-    if delta == 0.0 {
-        return None;
-    }
-
-    let zoom_factor = inverted_axis_zoom_factor(delta);
-    let zoom = match axis {
-        Axis::X => egui::vec2(zoom_factor, 1.0),
-        Axis::Y => egui::vec2(1.0, zoom_factor),
-    };
-    let mut transform = previous_transform;
-    transform.zoom(zoom, center);
-    Some((axis, *transform.bounds()))
-}
-
 #[cfg(test)]
 mod tests {
     use egui_plot::PlotItem;
@@ -974,8 +906,8 @@ mod tests {
 
     use super::{
         FlatPriceBounds, PlotItemBase, RSI_OVERBOUGHT_COLOR, RSI_OVERSOLD_COLOR, flat_price_bounds,
-        format_price, inferred_price_decimals, inverted_axis_zoom_factor,
-        price_decimals_from_tick_size, price_decimals_from_value, rsi_candle_color,
+        format_price, inferred_price_decimals, price_decimals_from_tick_size,
+        price_decimals_from_value, rsi_candle_color,
     };
 
     #[test]
@@ -1027,12 +959,6 @@ mod tests {
         assert_eq!(price_decimals_from_tick_size(Some("0")), None);
         assert_eq!(price_decimals_from_tick_size(Some("invalid")), None);
         assert_eq!(price_decimals_from_tick_size(None), None);
-    }
-
-    #[test]
-    fn axis_drag_zoom_direction_is_inverted() {
-        assert!(inverted_axis_zoom_factor(10.0) < 1.0);
-        assert!(inverted_axis_zoom_factor(-10.0) > 1.0);
     }
 
     #[test]
