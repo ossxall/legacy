@@ -170,6 +170,8 @@ fn is_ta_zero(value: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use ta_lib::Core;
+
     use super::calculate_samples;
     use crate::charts::{AdxPoint, adx::PERIOD};
 
@@ -214,6 +216,27 @@ mod tests {
         assert_eq!(points[PERIOD as usize].plus_di, Some(0.0));
         assert_eq!(points[PERIOD as usize].minus_di, Some(0.0));
         assert_eq!(points[(2 * PERIOD - 1) as usize].adx, Some(0.0));
+    }
+
+    #[test]
+    fn adx_and_directional_lines_match_talib() {
+        let trend = trend_samples(180);
+        let tiny_prices = trend
+            .iter()
+            .map(|(time, high, low, close)| (*time, high * 1.0e-18, low * 1.0e-18, close * 1.0e-18))
+            .collect();
+        let flat_range = (0..80)
+            .map(|index| (index as f64, 11.0, 9.0, 10.0))
+            .collect();
+
+        for (name, samples) in [
+            ("mixed trend", trend),
+            ("tiny prices", tiny_prices),
+            ("zero true range", vec![(0.0, 10.0, 10.0, 10.0); 80]),
+            ("zero directional movement", flat_range),
+        ] {
+            assert_matches_talib(name, &samples);
+        }
     }
 
     #[test]
@@ -269,5 +292,99 @@ mod tests {
                 (index as f64 * 60.0, base + 1.0, base - 1.0, base)
             })
             .collect()
+    }
+
+    fn assert_matches_talib(name: &str, samples: &[(f64, f64, f64, f64)]) {
+        let points = calculate_samples(samples).unwrap();
+        let highs = samples.iter().map(|sample| sample.1).collect::<Vec<_>>();
+        let lows = samples.iter().map(|sample| sample.2).collect::<Vec<_>>();
+        let closes = samples.iter().map(|sample| sample.3).collect::<Vec<_>>();
+        let end_index = samples.len() - 1;
+        let core = Core::new();
+
+        let mut expected_adx = vec![0.0; samples.len()];
+        let adx_range = core
+            .adx(
+                0,
+                end_index,
+                &highs,
+                &lows,
+                &closes,
+                PERIOD,
+                &mut expected_adx,
+            )
+            .unwrap();
+        let mut expected_plus_di = vec![0.0; samples.len()];
+        let plus_di_range = core
+            .plus_di(
+                0,
+                end_index,
+                &highs,
+                &lows,
+                &closes,
+                PERIOD,
+                &mut expected_plus_di,
+            )
+            .unwrap();
+        let mut expected_minus_di = vec![0.0; samples.len()];
+        let minus_di_range = core
+            .minus_di(
+                0,
+                end_index,
+                &highs,
+                &lows,
+                &closes,
+                PERIOD,
+                &mut expected_minus_di,
+            )
+            .unwrap();
+
+        assert_talib_series(name, "ADX", &points, adx_range, &expected_adx, |point| {
+            point.adx
+        });
+        assert_talib_series(
+            name,
+            "+DI",
+            &points,
+            plus_di_range,
+            &expected_plus_di,
+            |point| point.plus_di,
+        );
+        assert_talib_series(
+            name,
+            "-DI",
+            &points,
+            minus_di_range,
+            &expected_minus_di,
+            |point| point.minus_di,
+        );
+    }
+
+    fn assert_talib_series(
+        case: &str,
+        indicator: &str,
+        points: &[AdxPoint],
+        range: ta_lib::OutRange,
+        expected: &[f64],
+        actual_at: impl Fn(&AdxPoint) -> Option<f64>,
+    ) {
+        for (bar_index, point) in points.iter().enumerate() {
+            let expected_value = (range.beg_idx..range.beg_idx + range.count)
+                .contains(&bar_index)
+                .then(|| expected[bar_index - range.beg_idx]);
+            let actual_value = actual_at(point);
+            assert_eq!(
+                actual_value.is_some(),
+                expected_value.is_some(),
+                "{case} {indicator} output presence differs at bar {bar_index}"
+            );
+            if let (Some(actual), Some(expected)) = (actual_value, expected_value) {
+                let difference = (actual - expected).abs();
+                assert!(
+                    difference <= 1.0e-10,
+                    "{case} {indicator} differs at bar {bar_index}: UI={actual:.17}, TA-Lib={expected:.17}, delta={difference:.3e}"
+                );
+            }
+        }
     }
 }
