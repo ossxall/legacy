@@ -8,6 +8,67 @@ use crate::{
 };
 
 const SECONDS_PER_DAY: i64 = 86_400;
+const SECONDS_PER_WEEK: f64 = 7.0 * SECONDS_PER_DAY as f64;
+const AVERAGE_SECONDS_PER_MONTH: f64 = 30.436_875 * SECONDS_PER_DAY as f64;
+const AVERAGE_SECONDS_PER_YEAR: f64 = 365.242_5 * SECONDS_PER_DAY as f64;
+const TARGET_TICK_SPACING_PX: f64 = 80.0;
+const MAX_TIME_TICKS: usize = 2_048;
+
+#[derive(Clone, Copy)]
+struct TimeStep {
+    seconds: f64,
+    months: i64,
+    anchor: f64,
+}
+
+const TIME_STEPS: [TimeStep; 20] = [
+    TimeStep::fixed(60.0),
+    TimeStep::fixed(5.0 * 60.0),
+    TimeStep::fixed(15.0 * 60.0),
+    TimeStep::fixed(30.0 * 60.0),
+    TimeStep::fixed(3_600.0),
+    TimeStep::fixed(2.0 * 3_600.0),
+    TimeStep::fixed(4.0 * 3_600.0),
+    TimeStep::fixed(8.0 * 3_600.0),
+    TimeStep::fixed(12.0 * 3_600.0),
+    TimeStep::fixed(SECONDS_PER_DAY as f64),
+    TimeStep::fixed(2.0 * SECONDS_PER_DAY as f64),
+    TimeStep {
+        seconds: SECONDS_PER_WEEK,
+        months: 0,
+        anchor: 4.0 * SECONDS_PER_DAY as f64,
+    },
+    TimeStep {
+        seconds: 2.0 * SECONDS_PER_WEEK,
+        months: 0,
+        anchor: 4.0 * SECONDS_PER_DAY as f64,
+    },
+    TimeStep::months(1),
+    TimeStep::months(3),
+    TimeStep::months(6),
+    TimeStep::months(12),
+    TimeStep::months(24),
+    TimeStep::months(60),
+    TimeStep::months(120),
+];
+
+impl TimeStep {
+    const fn fixed(seconds: f64) -> Self {
+        Self {
+            seconds,
+            months: 0,
+            anchor: 0.0,
+        }
+    }
+
+    const fn months(months: i64) -> Self {
+        Self {
+            seconds: months as f64 * AVERAGE_SECONDS_PER_MONTH,
+            months,
+            anchor: 0.0,
+        }
+    }
+}
 
 pub(super) fn show_waiting(ui: &mut egui::Ui) {
     ui.centered_and_justified(|ui| {
@@ -15,12 +76,8 @@ pub(super) fn show_waiting(ui: &mut egui::Ui) {
     });
 }
 
-/// Format Unix timestamps for chart axes in UTC, choosing detail based on the
-/// visible range so labels stay compact when zoomed out.
-pub(super) fn format_time_axis(
-    timestamp_seconds: f64,
-    visible_range: &RangeInclusive<f64>,
-) -> String {
+/// Format an axis tick using the interval chosen for the current zoom level.
+pub(super) fn format_time_axis(timestamp_seconds: f64, step_seconds: f64) -> String {
     if !timestamp_seconds.is_finite() {
         return "—".to_owned();
     }
@@ -35,22 +92,153 @@ pub(super) fn format_time_axis(
     let (year, month, day) = civil_from_days(days);
     let hour = seconds_of_day / 3_600;
     let minute = seconds_of_day % 3_600 / 60;
-    let range_seconds = (*visible_range.end() - *visible_range.start()).abs();
 
-    if range_seconds <= 2.0 * SECONDS_PER_DAY as f64 {
-        format!("{day:02}/{month:02} {hour:02}:{minute:02}")
-    } else if range_seconds <= 365.0 * SECONDS_PER_DAY as f64 {
-        format!("{day:02}/{month:02}/{:02}", year.rem_euclid(100))
-    } else if range_seconds <= 5.0 * 365.0 * SECONDS_PER_DAY as f64 {
+    if step_seconds < SECONDS_PER_DAY as f64 {
+        if seconds_of_day == 0 {
+            format!("{day:02}/{month:02}")
+        } else {
+            format!("{hour:02}:{minute:02}")
+        }
+    } else if step_seconds < AVERAGE_SECONDS_PER_MONTH {
+        format!("{day:02}/{month:02}")
+    } else if step_seconds < AVERAGE_SECONDS_PER_YEAR {
         format!("{month:02}/{:02}", year.rem_euclid(100))
     } else {
         format!("{year:04}")
     }
 }
 
+/// Generate calendar-aligned ticks at roughly 80 px intervals.
+pub(super) fn time_grid_spacer(input: egui_plot::GridInput) -> Vec<egui_plot::GridMark> {
+    let (min, max) = input.bounds;
+    if !min.is_finite() || !max.is_finite() || max < min {
+        return Vec::new();
+    }
+
+    let target_step = (input.base_step_size * TARGET_TICK_SPACING_PX).max(60.0);
+    let step = TIME_STEPS
+        .iter()
+        .find(|step| step.seconds >= target_step)
+        .copied()
+        .unwrap_or(TIME_STEPS[TIME_STEPS.len() - 1]);
+
+    if step.months > 0 {
+        calendar_month_ticks(min, max, step)
+    } else {
+        fixed_time_ticks(min, max, step)
+    }
+}
+
+fn fixed_time_ticks(min: f64, max: f64, step: TimeStep) -> Vec<egui_plot::GridMark> {
+    let first_index = ((min - step.anchor) / step.seconds).ceil();
+    let mut value = step.anchor + first_index * step.seconds;
+    if !value.is_finite() {
+        return Vec::new();
+    }
+
+    let mut marks = Vec::new();
+    for _ in 0..MAX_TIME_TICKS {
+        if value > max {
+            break;
+        }
+        marks.push(egui_plot::GridMark {
+            value,
+            step_size: step.seconds,
+        });
+        let next = value + step.seconds;
+        if next <= value {
+            break;
+        }
+        value = next;
+    }
+    marks
+}
+
+fn calendar_month_ticks(min: f64, max: f64, step: TimeStep) -> Vec<egui_plot::GridMark> {
+    let Some(min_seconds) = finite_seconds(min) else {
+        return Vec::new();
+    };
+    let Some(max_seconds) = finite_seconds(max) else {
+        return Vec::new();
+    };
+
+    let min_days = min_seconds.div_euclid(SECONDS_PER_DAY);
+    let (year, month, _) = civil_from_days(min_days);
+    let month_index = year * 12 + month - 1;
+    let mut tick_month = month_index.div_euclid(step.months) * step.months;
+    let mut value = month_start_seconds(tick_month);
+    if value < min {
+        tick_month += step.months;
+        value = month_start_seconds(tick_month);
+    }
+
+    let mut marks = Vec::new();
+    for _ in 0..MAX_TIME_TICKS {
+        if value > max || value > max_seconds as f64 {
+            break;
+        }
+        marks.push(egui_plot::GridMark {
+            value,
+            step_size: step.seconds,
+        });
+        tick_month += step.months;
+        let next = month_start_seconds(tick_month);
+        if next <= value {
+            break;
+        }
+        value = next;
+    }
+    marks
+}
+
+fn finite_seconds(value: f64) -> Option<i64> {
+    if !value.is_finite() || value < i64::MIN as f64 || value >= i64::MAX as f64 {
+        return None;
+    }
+    Some(value.floor() as i64)
+}
+
+fn month_start_seconds(month_index: i64) -> f64 {
+    let year = month_index.div_euclid(12);
+    let month = month_index.rem_euclid(12) + 1;
+    days_from_civil(year, month, 1) as f64 * SECONDS_PER_DAY as f64
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = year - if month <= 2 { 1 } else { 0 };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let adjusted_month = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * adjusted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn format_time_cursor(timestamp_seconds: f64, visible_range: &RangeInclusive<f64>) -> String {
+    let Some(timestamp_seconds) = finite_seconds(timestamp_seconds) else {
+        return "—".to_owned();
+    };
+    let days = timestamp_seconds.div_euclid(SECONDS_PER_DAY);
+    let seconds_of_day = timestamp_seconds.rem_euclid(SECONDS_PER_DAY);
+    let (year, month, day) = civil_from_days(days);
+    let hour = seconds_of_day / 3_600;
+    let minute = seconds_of_day % 3_600 / 60;
+    let range_seconds = (*visible_range.end() - *visible_range.start()).abs();
+
+    if range_seconds < 60.0 {
+        let second = seconds_of_day % 60;
+        format!(
+            "{day:02}/{month:02}/{:04} {hour:02}:{minute:02}:{second:02}",
+            year
+        )
+    } else {
+        format!("{day:02}/{month:02}/{:04} {hour:02}:{minute:02}", year)
+    }
+}
+
 pub(super) fn time_axis_hints() -> egui_plot::AxisHints<'static> {
     egui_plot::AxisHints::new_x()
-        .formatter(|mark, range| format_time_axis(mark.value, range))
+        .formatter(|mark, _range| format_time_axis(mark.value, mark.step_size))
         .tick_label_font(egui::FontId::monospace(theme::TEXT_MICRO))
 }
 
@@ -95,7 +283,7 @@ pub(super) fn show_time_tag(
     }
 
     let timestamp = transform.value_from_position(pointer).x;
-    let label = format_time_axis(timestamp, &transform.bounds().range_x());
+    let label = format_time_cursor(timestamp, &transform.bounds().range_x());
     let galley = ui.painter().layout_no_wrap(
         label,
         egui::FontId::monospace(theme::TEXT_MICRO),
@@ -193,34 +381,56 @@ pub(super) fn visible_range_with_neighbors<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::{format_time_axis, visible_range, visible_range_with_neighbors};
+    use super::{
+        AVERAGE_SECONDS_PER_MONTH, SECONDS_PER_DAY, calendar_month_ticks, format_time_axis,
+        time_grid_spacer, visible_range, visible_range_with_neighbors,
+    };
+    use egui_plot::GridInput;
 
     #[test]
-    fn time_axis_formats_utc_dates_with_range_appropriate_detail() {
+    fn time_axis_formats_ticks_at_their_calendar_scale() {
         let leap_day = 1_709_164_800.0; // 2024-02-29 00:00 UTC
         assert_eq!(
-            format_time_axis(leap_day + 13.0 * 3_600.0 + 5.0 * 60.0, &(0.0..=86_400.0)),
-            "29/02 13:05"
+            format_time_axis(leap_day + 13.0 * 3_600.0 + 5.0 * 60.0, 3_600.0),
+            "13:05"
         );
+        assert_eq!(format_time_axis(leap_day, 3_600.0), "29/02");
+        assert_eq!(format_time_axis(leap_day, SECONDS_PER_DAY as f64), "29/02");
         assert_eq!(
-            format_time_axis(leap_day, &(0.0..=3.0 * 86_400.0)),
-            "29/02/24"
-        );
-        assert_eq!(
-            format_time_axis(leap_day, &(0.0..=2.0 * 365.0 * 86_400.0)),
+            format_time_axis(leap_day, 3.0 * AVERAGE_SECONDS_PER_MONTH),
             "02/24"
         );
         assert_eq!(
-            format_time_axis(leap_day, &(0.0..=6.0 * 365.0 * 86_400.0)),
+            format_time_axis(leap_day, 12.0 * AVERAGE_SECONDS_PER_MONTH),
             "2024"
         );
     }
 
     #[test]
     fn time_axis_handles_epoch_and_invalid_timestamps() {
-        assert_eq!(format_time_axis(0.0, &(0.0..=1.0)), "01/01 00:00");
-        assert_eq!(format_time_axis(f64::NAN, &(0.0..=1.0)), "—");
-        assert_eq!(format_time_axis(f64::INFINITY, &(0.0..=1.0)), "—");
+        assert_eq!(format_time_axis(0.0, 3_600.0), "01/01");
+        assert_eq!(format_time_axis(f64::NAN, 3_600.0), "—");
+        assert_eq!(format_time_axis(f64::INFINITY, 3_600.0), "—");
+    }
+
+    #[test]
+    fn time_grid_uses_calendar_month_boundaries_when_zoomed_out() {
+        let start = 1_704_067_200.0; // 2024-01-01 UTC
+        let end = 1_711_929_600.0; // 2024-04-01 UTC
+        let marks = calendar_month_ticks(start, end, super::TimeStep::months(1));
+        assert_eq!(marks.len(), 4);
+        assert_eq!(marks.first().map(|mark| mark.value), Some(start));
+        assert_eq!(marks.last().map(|mark| mark.value), Some(end));
+    }
+
+    #[test]
+    fn time_grid_spacer_keeps_ticks_reasonably_spaced() {
+        let marks = time_grid_spacer(GridInput {
+            bounds: (0.0, 86_400.0),
+            base_step_size: 60.0 / 80.0,
+        });
+        assert!(!marks.is_empty());
+        assert!(marks.iter().all(|mark| mark.step_size >= 60.0));
     }
 
     #[test]

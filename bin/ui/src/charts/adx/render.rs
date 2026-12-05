@@ -179,6 +179,7 @@ pub fn show(
         )
         .set_margin_fraction(egui::Vec2::new(0.05, 0.12))
         .grid_color(GRID)
+        .x_grid_spacer(shared::time_grid_spacer)
         .custom_x_axes(vec![shared::time_axis_hints()])
         .custom_y_axes(vec![shared::value_axis_hints(HPlacement::Right)])
         .show_axes(Vec2b::new(true, true))
