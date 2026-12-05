@@ -1,5 +1,5 @@
 use eframe::egui::{self, Color32, Vec2b};
-use egui_plot::{HLine, Line, LineStyle, Plot, PlotPoints};
+use egui_plot::{HLine, Line, Plot, PlotPoints};
 
 use crate::{
     app_log::AppLogger,
@@ -13,8 +13,8 @@ use super::RSI_PERIOD;
 
 const RSI_COLOR: Color32 = Color32::from_rgb(147, 112, 219);
 const BEARISH_COLOR: Color32 = Color32::from_rgb(255, 0, 0);
-const OVERSOLD: f64 = 33.0;
-const OVERBOUGHT: f64 = 67.0;
+const OVERSOLD: f64 = 30.0;
+const OVERBOUGHT: f64 = 70.0;
 const INITIAL_VISIBLE_BARS: usize = 200;
 
 pub fn show(
@@ -94,18 +94,25 @@ pub fn show(
         .allow_axis_zoom_drag(false)
         .allow_boxed_zoom(false)
         .show(ui, |plot_ui| {
-            for (name, level) in [
-                (format!("Oversold · {OVERSOLD:.0}"), OVERSOLD),
-                ("RSI middle · 50".to_owned(), 50.0),
-                (format!("Overbought · {OVERBOUGHT:.0}"), OVERBOUGHT),
+            for (name, level, color) in [
+                (format!("Oversold · {OVERSOLD:.0}"), OVERSOLD, LIME),
+                (
+                    "RSI middle · 50".to_owned(),
+                    50.0,
+                    GRID.linear_multiply(0.65),
+                ),
+                (
+                    format!("Overbought · {OVERBOUGHT:.0}"),
+                    OVERBOUGHT,
+                    BEARISH_COLOR,
+                ),
             ] {
-                let mut line = HLine::new(name, level)
-                    .color(GRID.linear_multiply(0.65))
-                    .allow_hover(false);
-                if level != 50.0 {
-                    line = line.style(LineStyle::dashed_dense());
-                }
-                plot_ui.hline(line);
+                plot_ui.hline(
+                    HLine::new(name, level)
+                        .color(color)
+                        .width(1.0)
+                        .allow_hover(false),
+                );
             }
 
             if !points.is_empty() {
@@ -176,7 +183,7 @@ fn show_latest_value(ui: &mut egui::Ui, data: &RsiIndicatorData) {
             );
         }
         ui.separator();
-        ui.label(egui::RichText::new("33 · 50 · 67").color(GRID).small());
+        ui.label(egui::RichText::new("30 · 50 · 70").color(GRID).small());
         ui.separator();
         ui.label(
             egui::RichText::new("Bullish divergence")

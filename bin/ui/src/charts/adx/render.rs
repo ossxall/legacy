@@ -200,12 +200,21 @@ pub fn show(
                     .style(LineStyle::dashed_dense())
                     .allow_hover(false),
             );
+            for (name, level) in [("ADX minimum · 0", 0.0), ("ADX maximum · 100", 100.0)] {
+                plot_ui.hline(
+                    HLine::new(name, level)
+                        .color(ADX_COLOR)
+                        .width(1.0)
+                        .allow_hover(false),
+                );
+            }
             plot_ui.hline(
                 HLine::new(
                     format!("Key level · {:.1}", settings.key_level),
                     settings.key_level,
                 )
-                .color(ADX_COLOR)
+                .color(TEXT)
+                .width(0.5)
                 .style(LineStyle::dotted_dense())
                 .allow_hover(false),
             );
@@ -281,7 +290,7 @@ fn show_settings(
             );
         }
 
-        ui.label(egui::RichText::new("Key level").color(ADX_COLOR).small());
+        ui.label(egui::RichText::new("Key level").color(TEXT).small());
         let level_response = ui.add(
             egui::DragValue::new(&mut settings.key_level)
                 .range(0.0..=100.0)
