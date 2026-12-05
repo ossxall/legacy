@@ -103,6 +103,7 @@ const CHART_AREA_RESIZE_DEBOUNCE: Duration = Duration::from_millis(150);
 const MAX_CHART_PAGES: usize = 3;
 const MAX_CHARTS: usize = 8;
 const TWELVEDATA_SOURCE: (&str, &str) = ("Twelve Data", "twelvedata");
+const INTRADAY_PRESET_TIMEFRAMES: [&str; 4] = ["1d", "4h", "30m", "5m"];
 const TIMEFRAME_OPTIONS: [&str; 14] = [
     "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w",
 ];
@@ -172,6 +173,13 @@ fn source_options(catalog: &SymbolCatalog) -> Vec<(String, String)> {
     options
 }
 
+fn timeframe_label(timeframe: &str) -> &str {
+    match timeframe {
+        "1d" => "1D",
+        _ => timeframe,
+    }
+}
+
 fn feed_key_from_catalog(
     catalog: &SymbolCatalog,
     source: String,
@@ -239,6 +247,12 @@ enum TabAction {
     SetChartPage { feed_id: u64, page: usize },
     LoadMoreHistory,
     OpenStopLoss { feed_id: u64 },
+}
+
+#[derive(Clone, Copy)]
+enum InitialLoadChoice {
+    SingleChart,
+    IntradayPreset,
 }
 
 impl ChartApp {
@@ -414,7 +428,10 @@ impl ChartApp {
                                                 );
                                                 ui.menu_button(label, |ui| {
                                                     for timeframe in TIMEFRAME_OPTIONS {
-                                                        if ui.button(timeframe).clicked() {
+                                                        if ui
+                                                            .button(timeframe_label(timeframe))
+                                                            .clicked()
+                                                        {
                                                             add_tab = Some((
                                                                 source.clone(),
                                                                 symbol.clone(),
@@ -471,7 +488,9 @@ impl ChartApp {
                                             self.active_tab == index,
                                             RichText::new(format!(
                                                 "{} · {}  {}",
-                                                tab.key.source, display_symbol, tab.key.timeframe
+                                                tab.key.source,
+                                                display_symbol,
+                                                timeframe_label(&tab.key.timeframe)
                                             ))
                                             .size(theme::TEXT_BASE)
                                             .strong(),
@@ -607,6 +626,29 @@ impl ChartApp {
             indicator_signal_tx,
         });
         self.activate_tab(self.tabs.len() - 1);
+    }
+
+    fn open_intraday_preset(&mut self, source: String, symbol: String) {
+        let first_tab_index = self.tabs.len();
+        let first_key = self.make_feed_key(
+            source.clone(),
+            symbol.clone(),
+            INTRADAY_PRESET_TIMEFRAMES[0].to_owned(),
+        );
+        self.logger.info(
+            Some(feed_label(&first_key)),
+            "Loading Intraday preset: 1D, 4h, 30m, 5m",
+        );
+
+        for timeframe in INTRADAY_PRESET_TIMEFRAMES {
+            self.open_tab(source.clone(), symbol.clone(), timeframe.to_owned());
+        }
+
+        self.activate_tab(first_tab_index);
+        self.logger.info(
+            Some(feed_label(&first_key)),
+            "Intraday preset loaded; 1D tab selected",
+        );
     }
 
     fn make_feed_key(&self, source: String, symbol: String, timeframe: String) -> FeedKey {
@@ -1009,8 +1051,10 @@ impl ChartApp {
             ui.set_min_width(340.0);
             ui.heading(RichText::new("Select the market").color(TEXT));
             ui.label(
-                RichText::new("Choose source, symbol, and timeframe to load the first chart.")
-                    .color(MUTED),
+                RichText::new(
+                    "Choose a source and symbol, then load one chart or the Intraday preset.",
+                )
+                .color(MUTED),
             );
             ui.add_space(8.0);
 
@@ -1106,13 +1150,13 @@ impl ChartApp {
             );
 
             egui::ComboBox::from_label("Timeframe")
-                .selected_text(&self.initial_timeframe)
+                .selected_text(timeframe_label(&self.initial_timeframe))
                 .show_ui(ui, |ui| {
                     for timeframe in TIMEFRAME_OPTIONS {
                         ui.selectable_value(
                             &mut self.initial_timeframe,
                             timeframe.to_string(),
-                            timeframe,
+                            timeframe_label(timeframe),
                         );
                     }
                 });
@@ -1124,24 +1168,48 @@ impl ChartApp {
                     CatalogStatus::Ready | CatalogStatus::Stale
                 )
                 && symbols.iter().any(|symbol| symbol == &self.initial_symbol);
-            if ui
-                .add_enabled(can_load, egui::Button::new("Load chart"))
-                .clicked()
-            {
-                selected_market = Some((
-                    self.initial_source.clone(),
-                    self.initial_symbol.clone(),
-                    self.initial_timeframe.clone(),
-                ));
-            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(can_load, egui::Button::new("Load chart"))
+                    .clicked()
+                {
+                    selected_market = Some((
+                        self.initial_source.clone(),
+                        self.initial_symbol.clone(),
+                        InitialLoadChoice::SingleChart,
+                    ));
+                }
+                if ui
+                    .add_enabled(can_load, egui::Button::new("Intraday preset"))
+                    .on_hover_text("Open tabs for 1D, 4h, 30m, and 5m")
+                    .clicked()
+                {
+                    selected_market = Some((
+                        self.initial_source.clone(),
+                        self.initial_symbol.clone(),
+                        InitialLoadChoice::IntradayPreset,
+                    ));
+                }
+            });
         });
 
-        if let Some((source, symbol, timeframe)) = selected_market {
-            let key = self.make_feed_key(source.clone(), symbol.clone(), timeframe.clone());
+        if let Some((source, symbol, choice)) = selected_market {
             self.initial_setup_open = false;
-            self.logger
-                .info(Some(feed_label(&key)), "Initial market selection confirmed");
-            self.open_tab(source, symbol, timeframe);
+            match choice {
+                InitialLoadChoice::SingleChart => {
+                    let key = self.make_feed_key(
+                        source.clone(),
+                        symbol.clone(),
+                        self.initial_timeframe.clone(),
+                    );
+                    self.logger
+                        .info(Some(feed_label(&key)), "Initial market selection confirmed");
+                    self.open_tab(source, symbol, self.initial_timeframe.clone());
+                }
+                InitialLoadChoice::IntradayPreset => {
+                    self.open_intraday_preset(source, symbol);
+                }
+            }
         }
     }
 
@@ -1836,14 +1904,14 @@ mod tests {
     use crate::charts::{Chart, ChartKind};
 
     use super::{
-        ChartLayout, MAX_CHART_PAGES, MAX_CHARTS, SymbolFilterCache, add_chart_to_layout,
-        adjacent_tab_index, bar_close_countdown_seconds, bar_close_timestamp_ms,
-        calculate_stop_loss_prices, can_close_chart, catalog_status_message,
-        chart_area_resize_delay, chart_area_size_changed, chart_page_count,
+        ChartLayout, INTRADAY_PRESET_TIMEFRAMES, MAX_CHART_PAGES, MAX_CHARTS, SymbolFilterCache,
+        add_chart_to_layout, adjacent_tab_index, bar_close_countdown_seconds,
+        bar_close_timestamp_ms, calculate_stop_loss_prices, can_close_chart,
+        catalog_status_message, chart_area_resize_delay, chart_area_size_changed, chart_page_count,
         chart_page_for_chart_index, chart_page_range, chart_page_window_geometry,
         chart_window_geometry, choices_for_source, contains_ascii_case_insensitive,
         feed_key_from_catalog, format_countdown, format_market_price, price_tick_size_from_catalog,
-        remove_chart_from_layout, source_label, source_options,
+        remove_chart_from_layout, source_label, source_options, timeframe_label,
     };
     use crate::symbol_catalog::{
         CatalogLoadStatus, CatalogStatus, SourceCatalog, SymbolCatalog, SymbolMetadata,
@@ -1858,6 +1926,13 @@ mod tests {
 
     fn ids(chart_layout: &ChartLayout) -> Vec<u64> {
         chart_layout.iter().map(|chart| chart.id).collect()
+    }
+
+    #[test]
+    fn intraday_preset_has_expected_timeframes_and_daily_label() {
+        assert_eq!(INTRADAY_PRESET_TIMEFRAMES, ["1d", "4h", "30m", "5m"]);
+        assert_eq!(timeframe_label("1d"), "1D");
+        assert_eq!(timeframe_label("4h"), "4h");
     }
 
     #[test]
