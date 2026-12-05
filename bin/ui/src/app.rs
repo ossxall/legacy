@@ -1554,6 +1554,17 @@ impl ChartApp {
                             .size(theme::TEXT_BASE)
                             .color(MUTED),
                     );
+                    egui::Frame::new()
+                        .stroke(egui::Stroke::new(1.0, TEXT))
+                        .inner_margin(egui::Margin::symmetric(5, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(timeframe_label(&tab.key.timeframe))
+                                    .size(theme::TEXT_BASE)
+                                    .color(LIME)
+                                    .strong(),
+                            );
+                        });
                 },
             );
         });
