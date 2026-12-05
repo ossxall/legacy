@@ -9,7 +9,7 @@ use crate::{
     charts::shared::{self, show_waiting},
     charts::{AdxIndicatorData, AdxPoint, ChartIndicatorData, ChartKind, IndicatorSnapshot},
     market::ChartSnapshot,
-    theme::{GRID, LIME, TEXT, TEXT_SM},
+    theme::{GRID, LIME, TEXT, TEXT_MICRO, TEXT_SM},
 };
 
 use super::PERIOD;
@@ -23,6 +23,9 @@ const WEAK_TREND_LEVEL: f64 = 20.0;
 const SLOPE_ANGLE_SCALE: f64 = 10.0;
 const SLOPE_BOX_WIDTH: f32 = 154.0;
 const SLOPE_BOX_HEIGHT: f32 = 70.0;
+const SLOPE_HISTORY_BOX_WIDTH: f32 = 154.0;
+const SLOPE_HISTORY_SAMPLES: usize = 48;
+const SLOPE_BOX_GAP: f32 = 6.0;
 const DEFAULT_CURVATURE_SAMPLES: usize = 4;
 const MIN_CURVATURE_SAMPLES: usize = 3;
 const MAX_CURVATURE_SAMPLES: usize = 100;
@@ -249,6 +252,7 @@ pub fn show(
         ui,
         *plot_response.transform.frame(),
         latest_adx_slope(&data.points, shared::timeframe_seconds(timeframe)),
+        adx_slope_history(&data.points, shared::timeframe_seconds(timeframe)),
         feed_id,
         chart_id,
     );
@@ -423,6 +427,7 @@ fn show_slope_compass_box(
     ui: &mut egui::Ui,
     plot_frame: egui::Rect,
     slope: Option<AdxSlope>,
+    slope_history: Vec<[f64; 2]>,
     feed_id: u64,
     chart_id: u64,
 ) {
@@ -495,6 +500,82 @@ fn show_slope_compass_box(
     let box_id = ui.make_persistent_id(egui::IdSalt::new(("adx-slope-compass", feed_id, chart_id)));
     ui.interact(box_rect, box_id, egui::Sense::hover())
         .on_hover_text(explanation);
+
+    let history_box_min = egui::pos2(box_rect.right() + SLOPE_BOX_GAP, box_rect.top());
+    let history_box_rect = egui::Rect::from_min_size(
+        history_box_min,
+        egui::vec2(SLOPE_HISTORY_BOX_WIDTH, box_height),
+    );
+    if plot_frame.right() - history_box_rect.right() >= 8.0 {
+        paint_slope_history(&painter, history_box_rect, &slope_history);
+        let latest_angle = slope_history.last().map(|point| point[1]).map_or_else(
+            || "Waiting for ADX history.".to_owned(),
+            |angle| format!("Each point is the ADX slope angle per bar. Latest: {angle:+.1}°."),
+        );
+        let history_id =
+            ui.make_persistent_id(egui::IdSalt::new(("adx-slope-history", feed_id, chart_id)));
+        ui.interact(history_box_rect, history_id, egui::Sense::hover())
+            .on_hover_text(latest_angle);
+    }
+}
+
+fn paint_slope_history(painter: &egui::Painter, rect: egui::Rect, history: &[[f64; 2]]) {
+    painter.rect_filled(rect, 3.0, Color32::from_rgba_unmultiplied(0, 0, 0, 238));
+    painter.rect_stroke(rect, 3.0, Stroke::new(1.0, GRID), egui::StrokeKind::Inside);
+
+    painter.text(
+        egui::pos2(rect.left() + 8.0, rect.top() + 12.0),
+        egui::Align2::LEFT_CENTER,
+        "Slope history",
+        egui::FontId::proportional(TEXT_MICRO),
+        GRID,
+    );
+    if let Some([_, latest_angle]) = history.last() {
+        painter.text(
+            egui::pos2(rect.right() - 8.0, rect.top() + 12.0),
+            egui::Align2::RIGHT_CENTER,
+            format!("{latest_angle:+.1}°"),
+            egui::FontId::monospace(TEXT_MICRO),
+            ADX_COLOR,
+        );
+    }
+
+    let graph_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 8.0, rect.top() + 23.0),
+        egui::pos2(rect.right() - 8.0, rect.bottom() - 7.0),
+    );
+    let zero_y = graph_rect.center().y;
+    painter.line_segment(
+        [
+            egui::pos2(graph_rect.left(), zero_y),
+            egui::pos2(graph_rect.right(), zero_y),
+        ],
+        Stroke::new(0.75, GRID),
+    );
+
+    let (Some([first_time, _]), Some([last_time, _])) = (history.first(), history.last()) else {
+        return;
+    };
+    let time_span = last_time - first_time;
+    let to_screen = |[time, angle]: [f64; 2]| {
+        let x_fraction = if time_span > 0.0 {
+            ((time - first_time) / time_span).clamp(0.0, 1.0) as f32
+        } else {
+            1.0
+        };
+        let y_fraction = ((angle.clamp(-90.0, 90.0) + 90.0) / 180.0) as f32;
+        egui::pos2(
+            graph_rect.left() + graph_rect.width() * x_fraction,
+            graph_rect.bottom() - graph_rect.height() * y_fraction,
+        )
+    };
+    let screen_points = history.iter().copied().map(to_screen).collect::<Vec<_>>();
+    for pair in screen_points.windows(2) {
+        painter.line_segment([pair[0], pair[1]], Stroke::new(1.5, ADX_COLOR));
+    }
+    if let Some(latest) = screen_points.last() {
+        painter.circle_filled(*latest, 2.0, LIME);
+    }
 }
 
 fn paint_slope_compass(painter: &egui::Painter, rect: egui::Rect, slope: Option<AdxSlope>) {
@@ -528,6 +609,41 @@ fn latest_adx_slope(points: &[AdxPoint], timeframe_seconds: f64) -> Option<AdxSl
     });
     let (latest_time, latest) = latest_values.next()?;
     let (previous_time, previous) = latest_values.next()?;
+    slope_between(
+        (previous_time, previous),
+        (latest_time, latest),
+        timeframe_seconds,
+    )
+}
+
+fn adx_slope_history(points: &[AdxPoint], timeframe_seconds: f64) -> Vec<[f64; 2]> {
+    let values = points
+        .iter()
+        .filter_map(|point| {
+            point
+                .adx
+                .filter(|value| value.is_finite())
+                .map(|adx| (point.time, adx))
+        })
+        .collect::<Vec<_>>();
+    let mut history = values
+        .windows(2)
+        .filter_map(|pair| {
+            let slope = slope_between(pair[0], pair[1], timeframe_seconds)?;
+            Some([pair[1].0, slope.angle_degrees])
+        })
+        .collect::<Vec<_>>();
+    if history.len() > SLOPE_HISTORY_SAMPLES {
+        history.drain(..history.len() - SLOPE_HISTORY_SAMPLES);
+    }
+    history
+}
+
+fn slope_between(
+    (previous_time, previous): (f64, f64),
+    (latest_time, latest): (f64, f64),
+    timeframe_seconds: f64,
+) -> Option<AdxSlope> {
     let elapsed_seconds = latest_time - previous_time;
     if !latest_time.is_finite()
         || !previous_time.is_finite()
@@ -734,8 +850,9 @@ mod tests {
     use crate::charts::AdxPoint;
 
     use super::{
-        ADX_COLOR, AdxChartSettings, AdxCurvature, calculate_adx_curvature, curvature_heat_color,
-        curvature_heat_strength, latest_adx_slope, split_adx_for_curvature,
+        ADX_COLOR, AdxChartSettings, AdxCurvature, SLOPE_HISTORY_SAMPLES, adx_slope_history,
+        calculate_adx_curvature, curvature_heat_color, curvature_heat_strength, latest_adx_slope,
+        split_adx_for_curvature,
     };
 
     #[test]
@@ -893,6 +1010,35 @@ mod tests {
         assert_eq!(slope.elapsed_bars, 3.0);
         assert!((slope.delta_per_bar - 10.0 / 3.0).abs() < 1.0e-12);
         assert!((slope.angle_degrees - 18.43494882292201).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn slope_history_tracks_clock_angles_and_actual_elapsed_bars() {
+        let mut points = adx_points(&[20.0, 30.0, 20.0]);
+        points[2].time = 3.0;
+
+        let history = adx_slope_history(&points, 1.0);
+        let latest = latest_adx_slope(&points, 1.0).unwrap();
+
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0][0], 1.0);
+        assert_eq!(history[0][1], 45.0);
+        assert_eq!(history[1][0], 3.0);
+        assert!((history[1][1] - latest.angle_degrees).abs() < 1.0e-12);
+        assert!((history[1][1] + 26.56505117707799).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn slope_history_keeps_only_the_latest_samples() {
+        let values = (0..=SLOPE_HISTORY_SAMPLES)
+            .map(|index| index as f64)
+            .collect::<Vec<_>>();
+
+        let history = adx_slope_history(&adx_points(&values), 1.0);
+
+        assert_eq!(history.len(), SLOPE_HISTORY_SAMPLES);
+        assert_eq!(history.first().unwrap()[0], 1.0);
+        assert_eq!(history.last().unwrap()[0], SLOPE_HISTORY_SAMPLES as f64);
     }
 
     fn adx_points(values: &[f64]) -> Vec<AdxPoint> {
