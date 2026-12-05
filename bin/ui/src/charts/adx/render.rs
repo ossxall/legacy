@@ -623,9 +623,20 @@ fn paint_slope_compass(painter: &egui::Painter, rect: egui::Rect, slope: Option<
     if let Some(slope) = slope {
         let angle = (slope.angle_degrees as f32).to_radians();
         let needle = egui::vec2(angle.cos(), -angle.sin()) * (radius - 8.0);
-        painter.line_segment([center, center + needle], Stroke::new(1.5, LIME));
+        painter.line_segment(
+            [center, center + needle],
+            Stroke::new(1.5, slope_needle_color(slope.angle_degrees)),
+        );
     }
     painter.circle_filled(center, 2.5, TEXT);
+}
+
+fn slope_needle_color(angle_degrees: f64) -> Color32 {
+    if angle_degrees < 0.0 {
+        MINUS_DI_COLOR
+    } else {
+        LIME
+    }
 }
 
 fn latest_adx_slope(points: &[AdxPoint], timeframe_seconds: f64) -> Option<AdxSlope> {
@@ -878,9 +889,9 @@ mod tests {
     use crate::charts::AdxPoint;
 
     use super::{
-        ADX_COLOR, AdxChartSettings, AdxCurvature, SLOPE_HISTORY_SAMPLES, adx_slope_history,
-        calculate_adx_curvature, curvature_heat_color, curvature_heat_strength, latest_adx_slope,
-        slope_history_angle_bounds, split_adx_for_curvature,
+        adx_slope_history, calculate_adx_curvature, curvature_heat_color, curvature_heat_strength,
+        latest_adx_slope, slope_history_angle_bounds, slope_needle_color, split_adx_for_curvature,
+        AdxChartSettings, AdxCurvature, ADX_COLOR, LIME, MINUS_DI_COLOR, SLOPE_HISTORY_SAMPLES,
     };
 
     #[test]
@@ -1014,6 +1025,13 @@ mod tests {
 
         let flat = latest_adx_slope(&adx_points(&[20.0, 20.0]), 1.0).unwrap();
         assert_eq!(flat.angle_degrees, 0.0);
+    }
+
+    #[test]
+    fn slope_compass_needle_turns_red_only_below_zero() {
+        assert_eq!(slope_needle_color(-0.1), MINUS_DI_COLOR);
+        assert_eq!(slope_needle_color(0.0), LIME);
+        assert_eq!(slope_needle_color(0.1), LIME);
     }
 
     #[test]
