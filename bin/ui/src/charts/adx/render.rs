@@ -24,7 +24,7 @@ const SLOPE_ANGLE_SCALE: f64 = 10.0;
 const SLOPE_BOX_WIDTH: f32 = 154.0;
 const SLOPE_BOX_HEIGHT: f32 = 70.0;
 const SLOPE_HISTORY_BOX_WIDTH: f32 = 154.0;
-const SLOPE_HISTORY_SAMPLES: usize = 48;
+const SLOPE_HISTORY_SAMPLES: usize = 24;
 const SLOPE_BOX_GAP: f32 = 6.0;
 const DEFAULT_CURVATURE_SAMPLES: usize = 4;
 const MIN_CURVATURE_SAMPLES: usize = 3;
@@ -507,7 +507,12 @@ fn show_slope_compass_box(
         egui::vec2(SLOPE_HISTORY_BOX_WIDTH, box_height),
     );
     if plot_frame.right() - history_box_rect.right() >= 8.0 {
-        paint_slope_history(&painter, history_box_rect, &slope_history);
+        paint_slope_history(
+            &painter,
+            history_box_rect,
+            &slope_history,
+            ui.visuals().window_stroke(),
+        );
         let latest_angle = slope_history.last().map(|point| point[1]).map_or_else(
             || "Waiting for ADX history.".to_owned(),
             |angle| format!("Each point is the ADX slope angle per bar. Latest: {angle:+.1}°."),
@@ -519,9 +524,14 @@ fn show_slope_compass_box(
     }
 }
 
-fn paint_slope_history(painter: &egui::Painter, rect: egui::Rect, history: &[[f64; 2]]) {
+fn paint_slope_history(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    history: &[[f64; 2]],
+    border_stroke: Stroke,
+) {
     painter.rect_filled(rect, 3.0, Color32::from_rgba_unmultiplied(0, 0, 0, 238));
-    painter.rect_stroke(rect, 3.0, Stroke::new(1.0, GRID), egui::StrokeKind::Inside);
+    painter.rect_stroke(rect, 3.0, border_stroke, egui::StrokeKind::Inside);
 
     painter.text(
         egui::pos2(rect.left() + 8.0, rect.top() + 12.0),
@@ -544,38 +554,56 @@ fn paint_slope_history(painter: &egui::Painter, rect: egui::Rect, history: &[[f6
         egui::pos2(rect.left() + 8.0, rect.top() + 23.0),
         egui::pos2(rect.right() - 8.0, rect.bottom() - 7.0),
     );
-    let zero_y = graph_rect.center().y;
-    painter.line_segment(
-        [
-            egui::pos2(graph_rect.left(), zero_y),
-            egui::pos2(graph_rect.right(), zero_y),
-        ],
-        Stroke::new(0.75, GRID),
-    );
-
     let (Some([first_time, _]), Some([last_time, _])) = (history.first(), history.last()) else {
+        painter.line_segment(
+            [
+                egui::pos2(graph_rect.left(), graph_rect.center().y),
+                egui::pos2(graph_rect.right(), graph_rect.center().y),
+            ],
+            Stroke::new(0.75, GRID),
+        );
         return;
     };
     let time_span = last_time - first_time;
+    let (angle_min, angle_max) = slope_history_angle_bounds(history);
     let to_screen = |[time, angle]: [f64; 2]| {
         let x_fraction = if time_span > 0.0 {
             ((time - first_time) / time_span).clamp(0.0, 1.0) as f32
         } else {
             1.0
         };
-        let y_fraction = ((angle.clamp(-90.0, 90.0) + 90.0) / 180.0) as f32;
+        let y_fraction = ((angle - angle_min) / (angle_max - angle_min)) as f32;
         egui::pos2(
             graph_rect.left() + graph_rect.width() * x_fraction,
             graph_rect.bottom() - graph_rect.height() * y_fraction,
         )
     };
+    if angle_min <= 0.0 && angle_max >= 0.0 {
+        let zero_y = to_screen([*first_time, 0.0]).y;
+        painter.line_segment(
+            [
+                egui::pos2(graph_rect.left(), zero_y),
+                egui::pos2(graph_rect.right(), zero_y),
+            ],
+            Stroke::new(0.75, GRID),
+        );
+    }
+
     let screen_points = history.iter().copied().map(to_screen).collect::<Vec<_>>();
     for pair in screen_points.windows(2) {
         painter.line_segment([pair[0], pair[1]], Stroke::new(1.5, ADX_COLOR));
     }
-    if let Some(latest) = screen_points.last() {
-        painter.circle_filled(*latest, 2.0, LIME);
-    }
+}
+
+fn slope_history_angle_bounds(history: &[[f64; 2]]) -> (f64, f64) {
+    let Some((first, rest)) = history.split_first() else {
+        return (-10.0, 10.0);
+    };
+    let (angle_min, angle_max) = rest.iter().fold((first[1], first[1]), |(min, max), point| {
+        (min.min(point[1]), max.max(point[1]))
+    });
+    let padding = ((angle_max - angle_min) * 0.15).max(2.0);
+    (angle_min - padding, angle_max + padding)
 }
 
 fn paint_slope_compass(painter: &egui::Painter, rect: egui::Rect, slope: Option<AdxSlope>) {
@@ -852,7 +880,7 @@ mod tests {
     use super::{
         ADX_COLOR, AdxChartSettings, AdxCurvature, SLOPE_HISTORY_SAMPLES, adx_slope_history,
         calculate_adx_curvature, curvature_heat_color, curvature_heat_strength, latest_adx_slope,
-        split_adx_for_curvature,
+        slope_history_angle_bounds, split_adx_for_curvature,
     };
 
     #[test]
@@ -1039,6 +1067,14 @@ mod tests {
         assert_eq!(history.len(), SLOPE_HISTORY_SAMPLES);
         assert_eq!(history.first().unwrap()[0], 1.0);
         assert_eq!(history.last().unwrap()[0], SLOPE_HISTORY_SAMPLES as f64);
+    }
+
+    #[test]
+    fn slope_history_zooms_to_recent_angle_range_with_padding() {
+        let history = [[1.0, 10.0], [2.0, 20.0]];
+
+        assert_eq!(slope_history_angle_bounds(&history), (8.0, 22.0));
+        assert_eq!(slope_history_angle_bounds(&[]), (-10.0, 10.0));
     }
 
     fn adx_points(values: &[f64]) -> Vec<AdxPoint> {
